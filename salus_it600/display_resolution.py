@@ -14,29 +14,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .comfort_warm_floor import NON_SETTINGS_RESPONSE
 from .const import DISPLAY_RESOLUTION_DEGREES
 from .exceptions import IT600ValidationError
 
 _PROFILE = ("SQ610RFNH", "00000054")
 _HEX_SETTINGS = re.compile(r"72[0-9a-fA-F]{152}\Z")
-# A different command family recorded after app-side changes. It is not a B11
-# settings acknowledgement, and its meaning is not assumed.
-_NON_SETTINGS_RESPONSE = "4233344c"
 DISPLAY_RESOLUTION_PENDING_SECONDS = 120.0
 
 _DISPLAY_RESOLUTION_BYTE = 11
 _PIN_REQUIRED_BYTE = 43
-
-
-def is_non_settings_response(response: str) -> bool:
-    """Return whether a normalized recorded command is the non-settings family."""
-    return response == _NON_SETTINGS_RESPONSE
-
-
-def settings_command_response(status: dict[str, Any]) -> str:
-    """Return the normalized recorded command, including missing sections."""
-    section = status.get("sIT600I")
-    return str(section.get("CommandResponse_d", "")).lower() if isinstance(section, dict) else ""
 
 
 def validated_display_settings(
@@ -75,7 +62,7 @@ def validated_display_settings(
 def _check_recorded_command(status: dict[str, Any], base: bytes) -> None:
     """Reject a recorded B11 echo that shows a settings command in flight."""
     recorded = status["sIT600I"].get("CommandResponse_d")
-    if isinstance(recorded, str) and recorded.lower() == _NON_SETTINGS_RESPONSE:
+    if isinstance(recorded, str) and recorded.lower() == NON_SETTINGS_RESPONSE:
         return
     if not isinstance(recorded, str) or not re.fullmatch(r"42313173[0-9a-fA-F]{118}00", recorded, re.IGNORECASE):
         raise IT600ValidationError("Settings command is pending or its recorded layout is unverified")

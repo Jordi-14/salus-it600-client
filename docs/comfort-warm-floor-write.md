@@ -34,7 +34,9 @@ so an unapplied or lost write cannot permanently block later explicit requests.
 Expiry does not resend the old command. A known expired local echo requires two
 stable fresh reads before a new requested level is encoded from current data.
 An unknown external echo does not get that exception. Transport disconnects
-never replay the B11 write (retry_disconnect=False).
+never replay the B11 write (retry_disconnect=False). Display resolution writes
+send the same body, so they share this pending guard: a pending write of either
+kind refuses the other until it is applied or expires.
 
 The public comfort_command_matches helper checks that controlled body; it is
 not a general transactional guarantee against an app editing settings later.

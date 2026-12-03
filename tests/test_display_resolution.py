@@ -287,7 +287,7 @@ async def test_gateway_rejects_acknowledgement_for_wrong_device():
 async def test_failed_write_stays_pending_until_expiry(monkeypatch):
     gateway, status = setup_gateway()
     clock = [0]
-    monkeypatch.setattr(gateway, "_display_resolution_time", lambda: clock[0])
+    monkeypatch.setattr(gateway, "_settings_write_time", lambda: clock[0])
     gateway._make_encrypted_request = AsyncMock(side_effect=[envelope(status), IT600ConnectionError("lost")])
     with pytest.raises(IT600ConnectionError):
         await gateway.set_climate_device_display_resolution("device-1", 1)
@@ -342,7 +342,7 @@ async def test_writes_are_serialized_and_see_the_previous_command():
 async def test_app_change_of_another_setting_does_not_release_pending(monkeypatch):
     gateway, status = setup_gateway()
     clock = [0]
-    monkeypatch.setattr(gateway, "_display_resolution_time", lambda: clock[0])
+    monkeypatch.setattr(gateway, "_settings_write_time", lambda: clock[0])
     gateway._make_encrypted_request = AsyncMock(return_value=envelope(status))
     await gateway.set_climate_device_display_resolution("device-1", 1)
     # The app changes another settings byte; byte 11 stays at 0.
@@ -372,7 +372,7 @@ async def test_applied_write_releases_pending_despite_other_changes():
 async def test_expired_local_echo_is_rechecked_then_written(monkeypatch):
     gateway, status = setup_gateway()
     clock = [0]
-    monkeypatch.setattr(gateway, "_display_resolution_time", lambda: clock[0])
+    monkeypatch.setattr(gateway, "_settings_write_time", lambda: clock[0])
     monkeypatch.setattr("salus_it600.gateway.asyncio.sleep", AsyncMock())
     gateway._make_encrypted_request = AsyncMock(return_value=envelope(status))
     await gateway.set_climate_device_display_resolution("device-1", 1)

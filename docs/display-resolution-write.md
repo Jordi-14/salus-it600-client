@@ -27,7 +27,8 @@ PIN-protected settings, an unknown reported resolution, or a recorded
 settings command with the current counter that the device has not applied.
 
 A local write stays pending until the device reports the requested
-resolution or 120 seconds pass; a second write is refused meanwhile. The
-settings body also carries other settings. Two writes of different settings
-at the same moment, from this library or the Salus app, can overwrite each
-other.
+resolution or 120 seconds pass. The settings body also carries other
+settings, so display resolution and Comfort Warm Floor writes share one
+pending guard per device: while either is pending, both are refused. A
+write from the Salus app at the same moment can still overwrite a local
+one.
