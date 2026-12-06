@@ -74,6 +74,7 @@ from typing import Any
 from .const import HoldType, RunningState, SystemMode
 
 MODEL_FC600 = "FC600"
+MODEL_ALTHRSQ800WRF = "ALTHRSQ800WRF"
 MODEL_SP600 = "SP600"
 MODEL_SPE600 = "SPE600"
 MODEL_RS600 = "RS600"
@@ -204,6 +205,15 @@ def is_sq610_model(model: str | None) -> bool:
 
 
 FC600_MODEL_TOKEN = "FC600"
+
+
+def is_altech_model(model: str | None) -> bool:
+    """Return whether this is the supported Altech SQ800 room controller.
+
+    Its mode, preset and setpoint commands use sTherS/sComm, like FC600,
+    but fan controls must still be established from the reported payload.
+    """
+    return isinstance(model, str) and model.upper() == MODEL_ALTHRSQ800WRF
 
 
 def is_fan_coil_model(model: str | None) -> bool:

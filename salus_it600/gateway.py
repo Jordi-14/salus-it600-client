@@ -42,6 +42,7 @@ from .const import (
 )
 from .device_models import (
     MODEL_MINI_TRV,
+    is_altech_model,
     is_binary_sensor_summary,
     is_fan_coil_model,
     is_sq610_model,
@@ -1536,7 +1537,7 @@ class IT600Gateway:
             return
         request_data: dict[str, dict[str, Any]]
 
-        if is_fan_coil_model(device.model):
+        if is_fan_coil_model(device.model) or is_altech_model(device.model):
             hold_value = _FAN_COIL_PRESET_HOLD_TYPES.get(
                 preset,
                 HoldType.FOLLOW_SCHEDULE,
@@ -1576,7 +1577,20 @@ class IT600Gateway:
         mode = _validate_supported_value(mode, "mode", device.hvac_modes)
         request_data: dict[str, dict[str, Any]]
 
-        if is_fan_coil_model(device.model):
+        if is_altech_model(device.model):
+            if mode == HVAC_MODE_OFF:
+                request_data = {"sComm": {"SetHoldType": HoldType.STANDBY}}
+            else:
+                request_data = {
+                    "sTherS": {"SetSystemMode": _FAN_COIL_HVAC_MODES.get(
+                        mode, SystemMode.AUTO,
+                    )}
+                }
+                # Leaving standby needs a hold change too. Keep an active
+                # schedule/Eco preset intact when only changing heat/cool mode.
+                if device.hold_type == HoldType.STANDBY:
+                    request_data["sComm"] = {"SetHoldType": HoldType.PERMANENT_HOLD}
+        elif is_fan_coil_model(device.model):
             request_data = {
                 "sTherS": {"SetSystemMode": _FAN_COIL_HVAC_MODES.get(
                     mode,
@@ -1722,7 +1736,7 @@ class IT600Gateway:
         request_data: dict[str, dict[str, int]]
         is_cooling = _uses_cooling_setpoint(device)
 
-        if is_fan_coil_model(device.model):
+        if is_fan_coil_model(device.model) or is_altech_model(device.model):
             if is_cooling:
                 request_data = {"sTherS": {"SetCoolingSetpoint_x100": rounded_setpoint}}
             else:
