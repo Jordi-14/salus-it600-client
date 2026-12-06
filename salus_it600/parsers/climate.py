@@ -41,7 +41,12 @@ from ..const import (
     RunningState,
     SystemMode,
 )
-from ..device_models import BATTERY_OEM_MODELS, is_altech_model, is_sq610_model, model_identifier
+from ..device_models import (
+    BATTERY_OEM_MODELS,
+    is_altech_model,
+    is_sq610_model,
+    model_identifier,
+)
 from ..display_resolution import supports_display_resolution
 from ..models import (
     BinarySensorDevice,
