@@ -5,6 +5,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Self, TypeVar
 
 import aiohttp
@@ -45,6 +46,12 @@ from .device_models import (
     is_fan_coil_model,
     is_sq610_model,
     is_trv_model,
+)
+from .display_resolution import (
+    DISPLAY_RESOLUTION_PENDING_SECONDS,
+    build_display_resolution_command,
+    display_resolution_applied,
+    validated_display_settings,
 )
 from .encryptor import IT600Encryptor
 from .exceptions import (
@@ -432,6 +439,28 @@ def _flatten_dict(data: dict[str, Any]) -> dict[str, Any]:
     return flattened
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _SettingsWrite:
+    """One kind of B11 settings write: its checks, encoder and wording."""
+
+    label: str
+    setting: str
+    title: str
+    validate: Callable[..., bytes]
+    build: Callable[[dict[str, Any], bool], str | None]
+    applied: Callable[[dict[str, Any], str], bool]
+    pending_seconds: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PendingSettingsWrite:
+    """A sent settings command and how to tell that the device applied it."""
+
+    command: str
+    expires_at: float
+    applied: Callable[[dict[str, Any], str], bool]
+
+
 class IT600Gateway:
     """Async client for one Salus UG600 local gateway."""
 
@@ -473,8 +502,10 @@ class IT600Gateway:
         self._disconnect_retry_delay = _DISCONNECT_RETRY_DELAY
         self._debug = debug
         self._lock = asyncio.Lock()  # Gateway supports very few concurrent requests
-        self._comfort_floor_lock = asyncio.Lock()
-        self._pending_floor_commands: dict[str, tuple[str, float]] = {}
+        # Every B11 settings write sends the whole settings body, so all of
+        # them share one lock and one pending command per device.
+        self._settings_write_lock = asyncio.Lock()
+        self._pending_settings_writes: dict[str, _PendingSettingsWrite] = {}
 
         self._session = session
         self._close_session = False
@@ -1305,23 +1336,93 @@ class IT600Gateway:
 
         return raw_properties
 
-    def _comfort_floor_time(self) -> float:
+    def _settings_write_time(self) -> float:
         return asyncio.get_running_loop().time()
 
-    async def _read_comfort_status(self, device: ClimateDevice) -> dict[str, Any]:
+    async def _read_settings_status(
+        self, device: ClimateDevice, write: _SettingsWrite,
+    ) -> dict[str, Any]:
         """Read one fresh matching online device; never replay a settings write."""
         response = await self._make_encrypted_request(
             "read", {"requestAttr": "deviceid", "id": [{"data": device.data}]},
         )
-        matches = [item for item in _response_items(response, "floor-comfort detail")
+        matches = [item for item in _response_items(response, f"{write.label} detail")
                    if item.get("data") == device.data and item.get("status") == "success"]
         if len(matches) != 1:
-            raise IT600CommandError("Expected one successful floor-comfort device response")
+            raise IT600CommandError(f"Expected one successful {write.label} device response")
         status = matches[0]
         if status.get("sZDOInfo", {}).get("OnlineStatus_i") != 1:
-            raise IT600ValidationError("Cannot change floor comfort on an offline device")
-        validated_comfort_settings(status, check_command=False)
+            raise IT600ValidationError(f"Cannot change {write.setting} on an offline device")
+        write.validate(status, check_command=False)
         return status
+
+    @staticmethod
+    def _pending_write_applied(status: dict[str, Any], pending: _PendingSettingsWrite) -> bool:
+        """Return whether the device reports a pending write, of either kind.
+
+        Another kind's check may reject the fresh snapshot, for example after a
+        mode change. That is not confirmation; the pending expiry still applies.
+        """
+        try:
+            return pending.applied(status, pending.command)
+        except IT600ValidationError:
+            return False
+
+    async def _write_settings_body(self, device: ClimateDevice, write: _SettingsWrite) -> None:
+        """Send one B11 settings write under the shared per-device pending guard.
+
+        Any local settings write the device has not applied blocks every other
+        one until it is applied or expires, because each write carries the whole
+        body and would restore the settings the device still reports.
+        """
+        if not device.available:
+            raise IT600ValidationError(f"Cannot change {write.setting} on an offline device")
+        async with self._settings_write_lock:
+            status = await self._read_settings_status(device, write)
+            pending = self._pending_settings_writes.get(device.unique_id)
+            expired_command = None
+            if pending is not None:
+                if self._pending_write_applied(status, pending):
+                    del self._pending_settings_writes[device.unique_id]
+                elif self._settings_write_time() < pending.expires_at:
+                    raise IT600ValidationError("Previous settings command is still pending or uncertain")
+                else:
+                    # Expiry ends blocking, but keep the local identity until
+                    # recovery succeeds. A failed stability read must not turn
+                    # this known echo into an unknown external command.
+                    expired_command = pending.command
+            echo = comfort_command_response(status)
+            # Only a known, expired local echo may bypass the in-flight echo
+            # check. Unknown external commands still use the strict guard.
+            stale_local_echo = expired_command is not None and echo == expired_command.lower() + "00"
+            original = write.validate(status, check_command=not stale_local_echo)
+            if stale_local_echo or echo == NON_SETTINGS_RESPONSE:
+                await asyncio.sleep(2)
+                stable = await self._read_settings_status(device, write)
+                if write.validate(stable, check_command=False) != original:
+                    raise IT600ValidationError(f"{write.title} settings changed during stability check")
+                if comfort_command_response(stable) != echo:
+                    stale_local_echo = False
+                    write.validate(stable)
+                status = stable
+            command = write.build(status, not stale_local_echo)
+            if command is None:
+                return
+            self._pending_settings_writes[device.unique_id] = _PendingSettingsWrite(
+                command=command,
+                expires_at=self._settings_write_time() + write.pending_seconds,
+                applied=write.applied,
+            )
+            result = await self._make_encrypted_request(
+                "write", {"requestAttr": "write", "id": [
+                    {"data": device.data, "sIT600I": {"SetCommand_d": command}},
+                ]}, retry_disconnect=False,
+            )
+            items = _response_items(result, f"{write.label} write")
+            if (len(items) != 1 or items[0].get("status") != "success"
+                    or items[0].get("data", {}).get("UniID") != device.unique_id
+                    or items[0].get("data", {}).get("Endpoint") != device.data.get("Endpoint")):
+                raise IT600CommandError(f"Gateway did not acknowledge the {write.label} write")
 
     async def set_climate_device_comfort_warm_floor(self, device_id: str, level: int) -> None:
         """Send one profile-gated settings write; return on gateway acknowledgement.
@@ -1333,53 +1434,34 @@ class IT600Gateway:
         """
         level = _validate_int_range(level, "comfort warm floor level", 0, 3)
         device = self._require_device(device_id, self._climate_devices, "climate")
-        if not device.available:
-            raise IT600ValidationError("Cannot change floor comfort on an offline device")
-        async with self._comfort_floor_lock:
-            status = await self._read_comfort_status(device)
-            pending = self._pending_floor_commands.get(device_id)
-            expired_command = None
-            if pending is not None:
-                previous_command, expires_at = pending
-                if comfort_command_matches(status, previous_command):
-                    del self._pending_floor_commands[device_id]
-                elif self._comfort_floor_time() < expires_at:
-                    raise IT600ValidationError("Previous floor-comfort command is still pending or uncertain")
-                else:
-                    # Expiry ends blocking, but keep the local identity until
-                    # recovery succeeds. A failed stability read must not turn
-                    # this known echo into an unknown external command.
-                    expired_command = previous_command
-            echo = comfort_command_response(status)
-            # Only a known, expired local echo may bypass the in-flight echo
-            # check. Unknown external commands still use the strict guard.
-            stale_local_echo = expired_command is not None and echo == expired_command.lower() + "00"
-            original = validated_comfort_settings(status, check_command=not stale_local_echo)
-            if stale_local_echo or echo == NON_SETTINGS_RESPONSE:
-                await asyncio.sleep(2)
-                stable = await self._read_comfort_status(device)
-                if validated_comfort_settings(stable, check_command=False) != original:
-                    raise IT600ValidationError("Floor-comfort settings changed during stability check")
-                if comfort_command_response(stable) != comfort_command_response(status):
-                    stale_local_echo = False
-                    validated_comfort_settings(stable)
-                status = stable
-            command = build_comfort_warm_floor_command(status, level, check_command=not stale_local_echo)
-            if command is None:
-                return
-            self._pending_floor_commands[device_id] = (
-                command, self._comfort_floor_time() + COMFORT_PENDING_SECONDS,
-            )
-            result = await self._make_encrypted_request(
-                "write", {"requestAttr": "write", "id": [
-                    {"data": device.data, "sIT600I": {"SetCommand_d": command}},
-                ]}, retry_disconnect=False,
-            )
-            items = _response_items(result, "floor-comfort write")
-            if (len(items) != 1 or items[0].get("status") != "success"
-                    or items[0].get("data", {}).get("UniID") != device.unique_id
-                    or items[0].get("data", {}).get("Endpoint") != device.data.get("Endpoint")):
-                raise IT600CommandError("Gateway did not acknowledge the floor-comfort write")
+        await self._write_settings_body(device, _SettingsWrite(
+            label="floor-comfort", setting="floor comfort", title="Floor-comfort",
+            validate=validated_comfort_settings,
+            build=lambda status, check: build_comfort_warm_floor_command(status, level, check_command=check),
+            applied=comfort_command_matches,
+            pending_seconds=COMFORT_PENDING_SECONDS,
+        ))
+
+    async def set_climate_device_display_resolution(
+        self,
+        device_id: str,
+        resolution: int,
+    ) -> None:
+        """Send one profile-gated display resolution write: 0 is 0.5 °C, 1 is 0.1 °C.
+
+        Acknowledgement is not device confirmation. Poll normally to observe the
+        device. The local pending guard expires after 120 seconds; it never
+        replays a command or restores a stale snapshot.
+        """
+        resolution = _validate_int_range(resolution, "display resolution", 0, 1)
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        await self._write_settings_body(device, _SettingsWrite(
+            label="display-resolution", setting="display resolution", title="Display resolution",
+            validate=validated_display_settings,
+            build=lambda status, check: build_display_resolution_command(status, resolution, check_command=check),
+            applied=display_resolution_applied,
+            pending_seconds=DISPLAY_RESOLUTION_PENDING_SECONDS,
+        ))
 
     async def _write_sq610_property(
         self,
