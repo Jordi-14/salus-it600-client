@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.0b1 - 2026-12-06
 
+- Add ALTHRSQ800WRF preset and mode commands through `sComm`/`sTherS`, and
+  separate heating/cooling setpoints. Leaving standby clears the hold while
+  active mode changes preserve the schedule or Eco preset.
+- Recognize Altech thermostat data without requiring a fan section. Expose
+  fan controls only when the payload reports a recognized fan mode. Preserve
+  reported standby temperatures and normal write bounds (#76 in the integration).
 - Add experimental `set_climate_device_display_resolution()` (0.5 °C / 0.1 °C)
   and `ClimateDevice.supports_display_resolution` for SQ610RFNH firmware
   00000054.
