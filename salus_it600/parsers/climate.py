@@ -41,7 +41,13 @@ from ..const import (
     RunningState,
     SystemMode,
 )
-from ..device_models import BATTERY_OEM_MODELS, is_sq610_model, model_identifier
+from ..device_models import (
+    BATTERY_OEM_MODELS,
+    is_altech_model,
+    is_sq610_model,
+    model_identifier,
+)
+from ..display_resolution import supports_display_resolution
 from ..models import (
     BinarySensorDevice,
     ClimateDevice,
@@ -433,6 +439,7 @@ def _parse_sq610_climate_device(
         diagnostic_fields=climate_diagnostic_fields(diagnostic_payload),
         advanced_settings=parse_advanced_settings(th),
         supports_comfort_warm_floor=supports_comfort_warm_floor_profile(device_status),
+        supports_display_resolution=supports_display_resolution(device_status),
     )
 
 
@@ -506,9 +513,15 @@ def _parse_fan_coil_climate_device(
     scomm: dict[str, Any],
     sfans: dict[str, Any],
 ) -> ClimateDevice:
-    """Parse one FC600 fan-coil thermostat from gateway payload."""
+    """Parse an FC600-style thermostat, including supported Altech controllers."""
     system_mode = normalized_system_mode(ther["SystemMode"])
     fan_mode = sfans.get("FanMode", FanMode.AUTO)
+    is_altech = is_altech_model(model_identifier(device_status))
+    # Altech zone controllers can report thermostat sections without a usable
+    # fan section. Do not turn a missing or unknown fan mode into Auto support.
+    supports_fan = not is_altech or (
+        "FanMode" in sfans and _payload_int(fan_mode) in (0, 1, 2, 3, 5)
+    )
     hold_type = _hold_type(scomm, unique_id)
     running_state = normalized_running_state(ther.get("RunningState"))
     heating_setpoint = _temperature_from_x100(ther.get("HeatingSetpoint_x100"))
@@ -518,6 +531,8 @@ def _parse_fan_coil_climate_device(
     min_cool_temp = _temperature_from_x100(ther.get("MinCoolSetpoint_x100"))
     max_cool_temp = _temperature_from_x100(ther.get("MaxCoolSetpoint_x100"))
     hvac_mode = _fan_coil_hvac_mode(system_mode)
+    if is_altech and hold_type == HoldType.STANDBY:
+        hvac_mode = HVAC_MODE_OFF
     active_system_mode = active_climate_system_mode(
         system_mode=system_mode,
         hvac_mode=hvac_mode,
@@ -551,20 +566,22 @@ def _parse_fan_coil_climate_device(
             system_mode=system_mode,
             running_state=running_state,
         ),
-        hvac_modes=(HVAC_MODE_HEAT, HVAC_MODE_COOL, HVAC_MODE_AUTO),
+        hvac_modes=(HVAC_MODE_OFF, HVAC_MODE_HEAT, HVAC_MODE_COOL, HVAC_MODE_AUTO)
+        if is_altech else (HVAC_MODE_HEAT, HVAC_MODE_COOL, HVAC_MODE_AUTO),
         preset_mode=_fan_coil_preset_mode(hold_type),
         preset_modes=_fan_coil_preset_modes(hold_type),
-        fan_mode=_fan_coil_fan_mode(fan_mode),
+        fan_mode=_fan_coil_fan_mode(fan_mode) if supports_fan else None,
         fan_modes=(
             FAN_MODE_AUTO,
             FAN_MODE_HIGH,
             FAN_MODE_MEDIUM,
             FAN_MODE_LOW,
             FAN_MODE_OFF,
-        ),
+        ) if supports_fan else None,
         locked=_thermostat_locked(device_status),
         supported_features=(
-            SUPPORT_TARGET_TEMPERATURE | SUPPORT_PRESET_MODE | SUPPORT_FAN_MODE
+            SUPPORT_TARGET_TEMPERATURE | SUPPORT_PRESET_MODE
+            | (SUPPORT_FAN_MODE if supports_fan else 0)
         ),
         hold_type=hold_type,
         system_mode=system_mode,
@@ -578,7 +595,7 @@ def _parse_fan_coil_climate_device(
         heating_control=_payload_int(ther.get("HeatingControl")),
         cooling_control=_payload_int(ther.get("CoolingControl")),
         supports_cooling=True,
-        supports_fan=True,
+        supports_fan=supports_fan,
         supports_heat=True,
         online_status=online_status,
         cooling_capability_source="known_model",
@@ -832,15 +849,24 @@ def parse_climate_device(device_status: dict[str, Any]) -> ClimateDevice | None:
     if unique_id is None:
         return None
 
+    ther = device_status.get("sTherS")
+    scomm = device_status.get("sComm")
+    sfans = device_status.get("sFanS")
+    if (
+        is_altech_model(model_identifier(device_status))
+        and isinstance(ther, dict) and isinstance(scomm, dict)
+    ):
+        return _parse_fan_coil_climate_device(
+            device_status, unique_id, ther, scomm,
+            sfans if isinstance(sfans, dict) else {},
+        )
+
     th = device_status.get("sIT600TH")
     if isinstance(th, dict):
         if is_sq610_model(model_identifier(device_status)):
             return _parse_sq610_climate_device(device_status, unique_id, th)
         return _parse_it600th_climate_device(device_status, unique_id, th)
 
-    ther = device_status.get("sTherS")
-    scomm = device_status.get("sComm")
-    sfans = device_status.get("sFanS")
     if isinstance(ther, dict) and isinstance(scomm, dict) and isinstance(sfans, dict):
         return _parse_fan_coil_climate_device(
             device_status,

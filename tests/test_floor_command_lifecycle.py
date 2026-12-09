@@ -71,7 +71,7 @@ async def test_schedule_changes_and_replaced_echo_do_not_trap_pending(runtime, m
 async def test_unapplied_write_expires_then_new_request_uses_fresh_body(monkeypatch, record_echo):
     gateway, status = setup_gateway()
     clock = [0]
-    monkeypatch.setattr(gateway, "_comfort_floor_time", lambda: clock[0])
+    monkeypatch.setattr(gateway, "_settings_write_time", lambda: clock[0])
     gateway._make_encrypted_request = AsyncMock(side_effect=[envelope(status), IT600ConnectionError("lost")])
     with pytest.raises(IT600ConnectionError):
         await gateway.set_climate_device_comfort_warm_floor("device-1", 3)
@@ -106,7 +106,7 @@ async def test_expired_local_echo_survives_failed_stability_read(monkeypatch, ne
     """Retain old local identity until a later explicit recovery completes."""
     gateway, status = setup_gateway()
     clock = [0]
-    monkeypatch.setattr(gateway, "_comfort_floor_time", lambda: clock[0])
+    monkeypatch.setattr(gateway, "_settings_write_time", lambda: clock[0])
     monkeypatch.setattr("salus_it600.gateway.asyncio.sleep", AsyncMock())
     original_command = build_comfort_warm_floor_command(status, 3)
     gateway._make_encrypted_request = AsyncMock(
@@ -114,7 +114,7 @@ async def test_expired_local_echo_survives_failed_stability_read(monkeypatch, ne
     )
     with pytest.raises(IT600ConnectionError, match="lost write reply"):
         await gateway.set_climate_device_comfort_warm_floor("device-1", 3)
-    original_pending = gateway._pending_floor_commands["device-1"]
+    original_pending = gateway._pending_settings_writes["device-1"]
     status["sIT600I"]["CommandResponse_d"] = original_command + "00"
 
     clock[0] = COMFORT_PENDING_SECONDS
@@ -123,7 +123,7 @@ async def test_expired_local_echo_survives_failed_stability_read(monkeypatch, ne
     )
     with pytest.raises(IT600ConnectionError, match="stability read failed"):
         await gateway.set_climate_device_comfort_warm_floor("device-1", new_level)
-    assert gateway._pending_floor_commands["device-1"] == original_pending
+    assert gateway._pending_settings_writes["device-1"] == original_pending
     assert [c.args[0] for c in gateway._make_encrypted_request.call_args_list] == ["read", "read"]
 
     clock[0] += 1000  # Keeping identity must not renew the old blocking deadline.
@@ -133,7 +133,7 @@ async def test_expired_local_echo_survives_failed_stability_read(monkeypatch, ne
         assert [c.args[0] for c in gateway._make_encrypted_request.call_args_list] == ["read", "read"]
         # A no-op does not replace the old echo. Keep recognizing it when a
         # later explicit request actually changes the level.
-        assert gateway._pending_floor_commands["device-1"] == original_pending
+        assert gateway._pending_settings_writes["device-1"] == original_pending
         gateway._make_encrypted_request.reset_mock()
         await gateway.set_climate_device_comfort_warm_floor("device-1", 1)
     assert [c.args[0] for c in gateway._make_encrypted_request.call_args_list] == ["read", "read", "write"]
@@ -142,9 +142,8 @@ async def test_expired_local_echo_survives_failed_stability_read(monkeypatch, ne
     assert command == build_comfort_warm_floor_command(status, 1, check_command=False)
     assert command != original_command
     assert request.kwargs["retry_disconnect"] is False
-    assert gateway._pending_floor_commands["device-1"] == (
-        command, clock[0] + COMFORT_PENDING_SECONDS,
-    )
+    pending = gateway._pending_settings_writes["device-1"]
+    assert (pending.command, pending.expires_at) == (command, clock[0] + COMFORT_PENDING_SECONDS)
 
 
 def test_matching_ignores_echo_but_not_the_written_settings():

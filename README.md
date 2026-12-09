@@ -11,6 +11,7 @@ An asynchronous Python client for **local** control and monitoring of [Salus iT6
 | **Standard heat-only iT600 / TRV devices** | Heat/off/auto control model, active target temperature, battery level, 0.1 °C precision |
 | **SQ610 / SQ610RF Quantum** | Off/heat modes, cool mode when the thermostat reports cooling support, Away / Permanent Hold / Follow Schedule presets, reported Schedule Override state, normalized humidity, floor temperature (external probe), battery level, 0.1 °C precision, read-only decoded Advanced Settings |
 | **FC600 fan-coil** | Off/heat/cool modes, Follow Schedule / Permanent Hold / Eco presets when supported, reported Schedule Override state, fan modes (auto/high/medium/low/off), separate heating/cooling setpoints |
+| **Altech ALTHRSQ800WRF** | Heating/cooling/off, schedule/manual/Eco presets and separate setpoints through `sTherS`/`sComm`; fan controls only when reported. See [Altech notes](docs/altech-sq800.md). |
 | **TRV3RF** | Heat/off/auto modes, valve opening %, battery (voltage curve), open-window detection, error code diagnostics |
 
 All thermostat families expose the same normalized climate model where their
@@ -136,7 +137,7 @@ Rejected attempts are identified by a characteristic 33-byte reject frame (trail
 
 ## Supported devices
 
-SQ610RF, SQ610RF(WB), SQ610RFNH, SQ610RFNH(WB), FC600, TRV3RF, it600MINITRV, it600Receiver, it600WC, SP600, SPE600, SR600, RS600, SW600, OS600, WLS600, SmokeSensor-EM, SD600, TS600, RE600, RE10B, PS600, ECM600.
+SQ610RF, SQ610RF(WB), SQ610RFNH, SQ610RFNH(WB), FC600, ALTHRSQ800WRF, TRV3RF, it600MINITRV, it600Receiver, it600WC, SP600, SPE600, SR600, RS600, SW600, OS600, WLS600, SmokeSensor-EM, SD600, TS600, RE600, RE10B, PS600, ECM600.
 
 ### Unsupported
 
