@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0b2 - 2026-12-09
 
 - **Fix: it600MINITRVs could stay unavailable for hours after a gateway
   restart.** After a restart the UG600 keeps an online TRV's record but has no
