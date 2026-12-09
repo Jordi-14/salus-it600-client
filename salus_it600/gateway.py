@@ -117,6 +117,14 @@ _MINI_TRV_MODE_COMMANDS = {
 }
 _MINI_TRV_STATUS_REQUEST = "42 33 37 00 00 00 00 00 00 00 00 78"
 _MINI_TRV_STATUS_REQUEST_DELAY = 4.0
+# Exponential backoff for the status request sent to an online it600MINITRV
+# with no `sIT600I` block (after a gateway restart), whatever
+# `mini_trv_request_report_after` is. A failed write or an unanswered request
+# is retried after the base delay, doubling each time, up to the retry limit.
+# The base is about twice the longest reply time seen (about 15 seconds).
+# Requests are only sent during polls, so each wait ends at the next poll.
+_MINI_TRV_MISSING_STATUS_BACKOFF_BASE = 30.0
+_MINI_TRV_MISSING_STATUS_MAX_RETRIES = 4
 # The gateway drops idle keep-alive connections without telling the client, so
 # the next request on a reused connection fails with ServerDisconnectedError.
 # One retry opens a fresh connection for ordinary requests. Sequenced settings
@@ -457,10 +465,11 @@ class _MiniTrvReportState:
     requested_at: float | None = None
     # Whether the last status request failed, so repeats are logged at debug.
     request_failed: bool = False
-    # Whether the TRV has been asked for a report since its record lost its
-    # `sIT600I` block. The first request is sent straight away and logged at
-    # info; later ones follow `mini_trv_request_report_after`.
-    missing_status_asked: bool = False
+    # Status requests sent, including failed writes, since the TRV's record
+    # lost its `sIT600I` block. The first is sent straight away and logged at
+    # info; retries back off exponentially, then follow
+    # `mini_trv_request_report_after`.
+    missing_status_attempts: int = 0
 
 
 class IT600Gateway:
@@ -1106,7 +1115,7 @@ class IT600Gateway:
                     self._note_mini_trv_report(device.unique_id, device_status)
                     self._mini_trv_report_state(
                         device.unique_id
-                    ).missing_status_asked = False
+                    ).missing_status_attempts = 0
             elif is_mini_trv_missing_status(device_status):
                 missing_status[unique_id] = device_status["data"]
 
@@ -1276,6 +1285,25 @@ class IT600Gateway:
         times = [t for t in (state.reported_at, state.requested_at) if t is not None]
         return not times or now - max(times) >= request_after
 
+    def _mini_trv_missing_status_request_due(
+        self,
+        state: _MiniTrvReportState,
+        now: float,
+    ) -> bool:
+        """Return whether a TRV with no `sIT600I` block should be asked again.
+
+        Retries back off exponentially from the last request; once they are
+        used up, only `mini_trv_request_report_after` applies.
+        """
+        attempts = state.missing_status_attempts
+        if attempts == 0 or state.requested_at is None:
+            return True
+        if attempts <= _MINI_TRV_MISSING_STATUS_MAX_RETRIES:
+            backoff = _MINI_TRV_MISSING_STATUS_BACKOFF_BASE * 2 ** (attempts - 1)
+            if now - state.requested_at >= backoff:
+                return True
+        return self._mini_trv_report_request_due(state, now)
+
     async def _request_mini_trv_reports(self) -> None:
         """Ask it600MINITRVs for a status report where one is needed.
 
@@ -1283,10 +1311,11 @@ class IT600Gateway:
 
         - An online TRV whose record has no `sIT600I` block, which happens
           after a gateway restart, has no device until the TRV sends a
-          message. It is asked once straight away, whatever
-          `mini_trv_request_report_after` is. While the block is still
-          missing, it is asked again on the same schedule as below; with
-          None it is not asked again.
+          message. Whatever `mini_trv_request_report_after` is, it is asked
+          straight away and, while the block is still missing, retried with
+          exponential backoff, since a write can fail or go unanswered. After
+          the last retry it follows the schedule below; with None it is not
+          asked again.
         - When `mini_trv_request_report_after` is set, an online TRV that has
           gone that long without a new report or a request is asked.
 
@@ -1299,23 +1328,20 @@ class IT600Gateway:
         for device_id, data in list(self._mini_trv_missing_status.items()):
             state = self._mini_trv_report_state(device_id)
             lock = self._mini_trv_command_lock(device_id)
-            if lock.locked() or (
-                state.missing_status_asked
-                and not self._mini_trv_report_request_due(
-                    state, self._mini_trv_report_time()
-                )
+            if lock.locked() or not self._mini_trv_missing_status_request_due(
+                state, self._mini_trv_report_time()
             ):
                 continue
 
             async with lock:
-                first = not state.missing_status_asked
-                state.missing_status_asked = True
+                state.missing_status_attempts += 1
                 if await self._send_mini_trv_status_request(device_id, data, state):
-                    log = _LOGGER.info if first else _LOGGER.debug
+                    log = _LOGGER.info if state.missing_status_attempts == 1 else _LOGGER.debug
                     log(
                         "it600MINITRV %s has no status on the gateway (usually after "
-                        "a gateway restart); asked it for a status report",
+                        "a gateway restart); asked it for a status report (attempt %s)",
                         device_id,
+                        state.missing_status_attempts,
                     )
 
         if self._mini_trv_request_report_after is None:

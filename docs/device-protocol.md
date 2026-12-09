@@ -258,9 +258,10 @@ The reply arrives in a later poll, not the one that sent the request.
 
 After a gateway restart, an online TRV's `deviceid` record can lack the
 `sIT600I` block (so no `RelayStatus`, `Mode` or `CommandResponse_d`) until the
-TRV next sends a message. One status request brings the block back within
-seconds, so `poll_status()` sends one to each such TRV as soon as it sees it,
-even when `mini_trv_request_report_after` is None.
+TRV next sends a message. A status request usually brings the block back
+within seconds, but the TRV occasionally misses one, so `poll_status()` sends
+one to each such TRV as soon as it sees it and retries a few times with
+exponential backoff, even when `mini_trv_request_report_after` is None.
 
 In tests, writing the status request with no pause dropped the mode command.
 This suggests `SetCommand_d` holds one command per device, with the last write

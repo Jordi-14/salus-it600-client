@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from salus_it600 import gateway as gateway_module
 from salus_it600.const import MiniTrvMode
 from salus_it600.exceptions import IT600ConnectionError, IT600ValidationError
 from salus_it600.gateway import IT600Gateway
@@ -45,6 +46,18 @@ SAMPLE_UNPAIRED_SHIFTED_REPEAT = (
 STATUS_REQUEST = "42 33 37 00 00 00 00 00 00 00 00 78"
 # `mini_trv_request_report_after` used by the polling tests, in seconds.
 REQUEST_AFTER = 1800.0
+
+
+def _backoff_delays(base: float, retries: int) -> tuple[float, ...]:
+    """Seconds before each missing-status retry: `base`, doubling each time."""
+    return tuple(base * 2**n for n in range(retries))
+
+
+# The gateway's missing-status retry schedule.
+RETRY_DELAYS = _backoff_delays(
+    gateway_module._MINI_TRV_MISSING_STATUS_BACKOFF_BASE,
+    gateway_module._MINI_TRV_MISSING_STATUS_MAX_RETRIES,
+)
 
 
 def _hex(text: str) -> str:
@@ -1046,10 +1059,31 @@ class TestMiniTrvMissingStatusRequests(unittest.IsolatedAsyncioTestCase):
     """Status requests for online MiniTRVs whose record has no `sIT600I` block.
 
     After a gateway restart the gateway has no status for a TRV until it next
-    sends a message, so the client has no device for it. One request brings it
-    back, so it is sent straight away even when `mini_trv_request_report_after`
-    is None. Repeats follow `mini_trv_request_report_after`.
+    sends a message, so the client has no device for it. One request usually
+    brings it back, so it is sent straight away even when
+    `mini_trv_request_report_after` is None. A write can fail or go unanswered,
+    so while the block is missing the request is retried with exponential
+    backoff (`RETRY_DELAYS`); after that, repeats follow
+    `mini_trv_request_report_after`.
     """
+
+    async def _poll_through_retries(
+        self,
+        fake: _FakeTrvGateway,
+        start: float,
+        delays: tuple[float, ...] = RETRY_DELAYS,
+    ) -> float:
+        """Poll just before and at each retry after a first request at `start`.
+
+        Checks that each retry is sent on time and not early, and returns the
+        time of the last one.
+        """
+        at = start
+        for delay in delays:
+            self.assertEqual([], await fake.poll(at + delay - 1))
+            at += delay
+            self.assertEqual([("trv_mini_1", STATUS_REQUEST)], await fake.poll(at))
+        return at
 
     async def test_asked_when_regular_requests_are_off(self) -> None:
         fake = _FakeTrvGateway(mini_trv_request_report_after=None)
@@ -1066,29 +1100,60 @@ class TestMiniTrvMissingStatusRequests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    async def test_asked_only_once_when_regular_requests_are_off(self) -> None:
+    async def test_unanswered_request_retried_with_backoff_then_stops(self) -> None:
+        # The gateway accepts each write but the TRV never answers.
         fake = _FakeTrvGateway(mini_trv_request_report_after=None)
         fake.drop_status()
-        await fake.poll(1000)
+        self.assertEqual([("trv_mini_1", STATUS_REQUEST)], await fake.poll(1000))
 
-        self.assertEqual([], await fake.poll(1000 + 10 * REQUEST_AFTER))
+        with self.assertLogs("salus_it600", level="DEBUG") as logs:
+            last = await self._poll_through_retries(fake, 1000)
 
-    async def test_retried_on_the_regular_schedule_while_still_missing(self) -> None:
+        # Retries are logged at debug.
+        asks = [line for line in logs.output if "has no status" in line]
+        self.assertEqual(len(RETRY_DELAYS), len(asks))
+        self.assertTrue(all(line.startswith("DEBUG") for line in asks))
+        # The retries are bounded: with regular requests off, none follow.
+        self.assertEqual([], await fake.poll(last + 10 * REQUEST_AFTER))
+
+    async def test_backoff_follows_the_gateway_constants(self) -> None:
+        base, retries = 5.0, 2
+        delays = _backoff_delays(base, retries)
+        with (
+            patch.object(gateway_module, "_MINI_TRV_MISSING_STATUS_BACKOFF_BASE", base),
+            patch.object(gateway_module, "_MINI_TRV_MISSING_STATUS_MAX_RETRIES", retries),
+        ):
+            fake = _FakeTrvGateway(mini_trv_request_report_after=None)
+            fake.drop_status()
+            await fake.poll(1000)
+            last = await self._poll_through_retries(fake, 1000, delays)
+
+            self.assertEqual([], await fake.poll(last + 10 * REQUEST_AFTER))
+
+    async def test_regular_schedule_follows_the_retries(self) -> None:
         fake = _FakeTrvGateway()
         fake.drop_status()
         await fake.poll(1000)
+        last = await self._poll_through_retries(fake, 1000)
 
-        with self.assertLogs("salus_it600", level="DEBUG") as logs:
-            self.assertEqual([], await fake.poll(1000 + REQUEST_AFTER - 1))
-            self.assertEqual(
-                [("trv_mini_1", STATUS_REQUEST)],
-                await fake.poll(1000 + REQUEST_AFTER),
-            )
+        self.assertEqual([], await fake.poll(last + REQUEST_AFTER - 1))
+        self.assertEqual(
+            [("trv_mini_1", STATUS_REQUEST)], await fake.poll(last + REQUEST_AFTER)
+        )
 
-        # Repeats for the same episode are logged at debug.
-        asks = [line for line in logs.output if "has no status" in line]
-        self.assertEqual(1, len(asks))
-        self.assertTrue(asks[0].startswith("DEBUG"))
+    async def test_retries_stop_once_the_status_returns(self) -> None:
+        fake = _FakeTrvGateway(mini_trv_request_report_after=None)
+        sit600i = fake.drop_status()
+        await fake.poll(1000)
+        self.assertEqual(
+            [("trv_mini_1", STATUS_REQUEST)], await fake.poll(1000 + RETRY_DELAYS[0])
+        )
+
+        fake.payloads["trv_mini_1"]["sIT600I"] = sit600i  # The TRV answered.
+
+        for delay in (60, 300, 3600):
+            self.assertEqual([], await fake.poll(1000 + RETRY_DELAYS[0] + delay))
+        self.assertIsNotNone(fake.gateway.get_binary_sensor_device("trv_mini_1"))
 
     async def test_asked_straight_away_after_a_recent_regular_request(self) -> None:
         fake = _FakeTrvGateway()
@@ -1097,7 +1162,7 @@ class TestMiniTrvMissingStatusRequests(unittest.IsolatedAsyncioTestCase):
         fake.drop_status()  # Gateway restart a minute later.
 
         self.assertEqual([("trv_mini_1", STATUS_REQUEST)], await fake.poll(1060))
-        self.assertEqual([], await fake.poll(1060 + REQUEST_AFTER - 1))
+        self.assertEqual([], await fake.poll(1060 + RETRY_DELAYS[0] - 1))
 
     async def test_offline_record_is_not_asked(self) -> None:
         fake = _FakeTrvGateway(mini_trv_request_report_after=None)
@@ -1146,7 +1211,28 @@ class TestMiniTrvMissingStatusRequests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(any("Could not ask" in line for line in logs.output))
         # A failed request still counts, so it is not resent on every poll.
-        self.assertEqual([], await fake.poll(1030))
+        self.assertEqual([], await fake.poll(1000 + RETRY_DELAYS[0] - 1))
+
+    async def test_failed_request_is_retried_once_writes_work(self) -> None:
+        fake = _FakeTrvGateway(mini_trv_request_report_after=None)
+        fake.drop_status()
+        fake.write_error = IT600ConnectionError("dropped")
+        await fake.poll(1000)
+
+        fake.write_error = None
+        self.assertEqual(
+            [("trv_mini_1", STATUS_REQUEST)], await fake.poll(1000 + RETRY_DELAYS[0])
+        )
+
+    async def test_failed_requests_count_towards_the_retry_limit(self) -> None:
+        fake = _FakeTrvGateway(mini_trv_request_report_after=None)
+        fake.drop_status()
+        fake.write_error = IT600ConnectionError("dropped")
+        await fake.poll(1000)
+        last = await self._poll_through_retries(fake, 1000)
+
+        fake.write_error = None
+        self.assertEqual([], await fake.poll(last + 10 * REQUEST_AFTER))
 
     async def test_skipped_while_the_trv_lock_is_held(self) -> None:
         fake = _FakeTrvGateway(mini_trv_request_report_after=None)
