@@ -75,7 +75,9 @@ from .models import (
 )
 from .parsers import (
     PARSING_EXCEPTIONS,
+    decode_mini_trv_report,
     device_short_id,
+    is_mini_trv_missing_status,
     parse_binary_diagnostic_devices,
     parse_binary_relay_sensor_devices,
     parse_binary_sensor_device,
@@ -122,6 +124,14 @@ _MINI_TRV_MODE_COMMANDS = {
 }
 _MINI_TRV_STATUS_REQUEST = "42 33 37 00 00 00 00 00 00 00 00 78"
 _MINI_TRV_STATUS_REQUEST_DELAY = 4.0
+# Exponential backoff for the status request sent to an online it600MINITRV
+# with no `sIT600I` block (after a gateway restart), whatever
+# `mini_trv_request_report_after` is. A failed write or an unanswered request
+# is retried after the base delay, doubling each time, up to the retry limit.
+# The base is about twice the longest reply time seen (about 15 seconds).
+# Requests are only sent during polls, so each wait ends at the next poll.
+_MINI_TRV_MISSING_STATUS_BACKOFF_BASE = 30.0
+_MINI_TRV_MISSING_STATUS_MAX_RETRIES = 4
 # The gateway drops idle keep-alive connections without telling the client, so
 # the next request on a reused connection fails with ServerDisconnectedError.
 # One retry opens a fresh connection for ordinary requests. Sequenced settings
@@ -193,6 +203,15 @@ def _validate_positive_number(value: float, field_name: str) -> int | float:
     if not math.isfinite(value) or value <= 0:
         raise IT600ValidationError(f"{field_name} must be a finite number greater than 0")
     return value
+
+
+def _validate_mini_trv_request_report_after(
+    value: float | None,
+) -> int | float | None:
+    """Validate `mini_trv_request_report_after`: None, or seconds greater than 0."""
+    if value is None:
+        return None
+    return _validate_positive_number(value, "mini_trv_request_report_after")
 
 
 def _validate_int_range(
@@ -462,6 +481,26 @@ class _PendingSettingsWrite:
     applied: Callable[[dict[str, Any], str], bool]
 
 
+@dataclass
+class _MiniTrvReportState:
+    """When one it600MINITRV last reported, and when it was last asked to."""
+
+    # The last `CommandResponse_d` seen. A changed value that decodes is a new
+    # report; a poll that omits the field changes nothing.
+    response: str | None = None
+    # Loop times; None means unknown. The report already present on the first
+    # poll has an unknown age, so it does not set `reported_at`.
+    reported_at: float | None = None
+    requested_at: float | None = None
+    # Whether the last status request failed, so repeats are logged at debug.
+    request_failed: bool = False
+    # Status requests sent, including failed writes, since the TRV's record
+    # lost its `sIT600I` block. The first is sent straight away and logged at
+    # info; retries back off exponentially, then follow
+    # `mini_trv_request_report_after`.
+    missing_status_attempts: int = 0
+
+
 class IT600Gateway:
     """Async client for one Salus UG600 local gateway."""
 
@@ -473,6 +512,7 @@ class IT600Gateway:
         request_timeout: float = 5,
         session: aiohttp.ClientSession | None = None,
         debug: bool = False,
+        mini_trv_request_report_after: float | None = None,
     ) -> None:
         """Create a gateway client.
 
@@ -485,6 +525,11 @@ class IT600Gateway:
             session: Optional externally managed aiohttp session.
             debug: Log raw encrypted-command JSON before encryption and after
                 decryption.
+            mini_trv_request_report_after: Seconds an it600MINITRV can go
+                without a new report, or a request for one, before
+                `poll_status()` asks it for one. None (default) turns this off;
+                a TRV with no status after a gateway restart is still asked
+                once.
         """
         euid = _validate_non_empty_string(euid, "euid")
         host = _validate_non_empty_string(host, "host")
@@ -492,6 +537,9 @@ class IT600Gateway:
         request_timeout = _validate_positive_number(
             request_timeout,
             "request_timeout",
+        )
+        mini_trv_request_report_after = _validate_mini_trv_request_report_after(
+            mini_trv_request_report_after
         )
 
         self._euid = euid
@@ -502,6 +550,7 @@ class IT600Gateway:
         self._request_timeout = request_timeout
         self._disconnect_retry_delay = _DISCONNECT_RETRY_DELAY
         self._debug = debug
+        self._mini_trv_request_report_after = mini_trv_request_report_after
         self._lock = asyncio.Lock()  # Gateway supports very few concurrent requests
         # Every B11 settings write sends the whole settings body, so all of
         # them share one lock and one pending command per device.
@@ -543,6 +592,10 @@ class IT600Gateway:
         # Ensures a command is executed to completion prior to commencing
         # the next for the same TRV.
         self._mini_trv_command_locks: dict[str, asyncio.Lock] = {}
+        self._mini_trv_report_states: dict[str, _MiniTrvReportState] = {}
+        # Online it600MINITRVs whose record in the last poll had no `sIT600I`
+        # block, as unique ID -> the record's `data` envelope for writes.
+        self._mini_trv_missing_status: dict[str, dict[str, Any]] = {}
 
     async def connect(self) -> str:
         """Validate gateway access and return the gateway MAC address.
@@ -722,6 +775,25 @@ class IT600Gateway:
         """
         return self._combined_detail_requests
 
+    @property
+    def mini_trv_request_report_after(self) -> int | float | None:
+        """Seconds an it600MINITRV can go without a report before one is requested.
+
+        None means `poll_status()` never asks on a schedule; it still asks a TRV
+        once when its record has no `sIT600I` block after a gateway restart. It
+        can be changed at any time and the next poll uses the new value. Each
+        TRV's wait is measured from its last new report or request, so after a
+        change the next poll asks every TRV that has already waited longer than
+        the new value.
+        """
+        return self._mini_trv_request_report_after
+
+    @mini_trv_request_report_after.setter
+    def mini_trv_request_report_after(self, value: float | None) -> None:
+        self._mini_trv_request_report_after = _validate_mini_trv_request_report_after(
+            value
+        )
+
     async def poll_status(self) -> None:
         """Refresh all known device collections from the gateway.
 
@@ -730,6 +802,13 @@ class IT600Gateway:
         `deviceid` request and falls back to one request per device family when
         the gateway does not handle that. Invalid individual devices are logged
         and skipped; gateway communication errors propagate to the caller.
+
+        Afterwards, each online it600MINITRV whose record has no `sIT600I`
+        block (after a gateway restart) is asked once for a status report,
+        whatever `mini_trv_request_report_after` is. If that is set, each online
+        it600MINITRV that has gone that many seconds without a new report or a
+        request for one is asked too (see `_request_mini_trv_reports`). The
+        reply shows up in a later poll.
         """
 
         all_devices = await self._make_encrypted_request(
@@ -776,6 +855,8 @@ class IT600Gateway:
             await self._refresh_meter_devices(meters)
         finally:
             self._prefetched_details = None
+
+        await self._request_mini_trv_reports()
 
     async def _prefetch_device_details(
         self,
@@ -1026,6 +1107,7 @@ class IT600Gateway:
         local_devices: dict[str, BinarySensorDevice] = {}
         diagnostic_devices: dict[str, BinarySensorDevice] = {}
         sensor_devices: dict[str, SensorDevice] = {}
+        missing_status: dict[str, dict[str, Any]] = {}
 
         # Signal-quality and MiniTRV temperature readings are not in every
         # poll, so the previous collection is handed to the parser to carry
@@ -1060,6 +1142,13 @@ class IT600Gateway:
 
             if device is not None:
                 local_devices[device.unique_id] = device
+                if device.model == MODEL_MINI_TRV:
+                    self._note_mini_trv_report(device.unique_id, device_status)
+                    self._mini_trv_report_state(
+                        device.unique_id
+                    ).missing_status_attempts = 0
+            elif is_mini_trv_missing_status(device_status):
+                missing_status[unique_id] = device_status["data"]
 
             for diagnostic in diagnostics:
                 diagnostic_devices[diagnostic.unique_id] = diagnostic
@@ -1069,6 +1158,18 @@ class IT600Gateway:
 
         self._binary_sensor_devices = local_devices
         self._binary_sensor_diagnostic_devices = diagnostic_devices
+        self._mini_trv_missing_status = missing_status
+        # Forget report state for TRVs missing from this poll (offline ones are
+        # still listed), so the dict doesn't keep removed devices. A TRV that
+        # returns is treated like one seen at startup and asked straight away.
+        # A TRV whose record has no `sIT600I` block keeps its state, so the
+        # request that brings the block back also starts its wait.
+        for device_id in (
+            self._mini_trv_report_states.keys()
+            - local_devices.keys()
+            - missing_status.keys()
+        ):
+            del self._mini_trv_report_states[device_id]
         self._binary_sensor_sensor_devices = sensor_devices
         _LOGGER.debug("Refreshed %s binary sensor devices", len(local_devices))
 
@@ -1178,6 +1279,149 @@ class IT600Gateway:
         """
 
         return self._mini_trv_command_locks.setdefault(device_id, asyncio.Lock())
+
+    def _mini_trv_report_time(self) -> float:
+        return asyncio.get_running_loop().time()
+
+    def _mini_trv_report_state(self, device_id: str) -> _MiniTrvReportState:
+        return self._mini_trv_report_states.setdefault(device_id, _MiniTrvReportState())
+
+    def _note_mini_trv_report(
+        self,
+        device_id: str,
+        device_status: dict[str, Any],
+    ) -> None:
+        """Record when an it600MINITRV's `CommandResponse_d` holds a new report.
+
+        The gateway keeps the last report, so a new one shows up as a changed
+        value. A value that does not decode, such as another kind of response,
+        is not a status report and does not count.
+        """
+        sit600i = device_status.get("sIT600I")
+        response = sit600i.get("CommandResponse_d") if isinstance(sit600i, dict) else None
+        state = self._mini_trv_report_state(device_id)
+        if not isinstance(response, str) or not response or response == state.response:
+            return
+
+        first_seen = state.response is None
+        state.response = response
+        if not first_seen and decode_mini_trv_report(response) is not None:
+            state.reported_at = self._mini_trv_report_time()
+            state.request_failed = False
+
+    def _mini_trv_report_request_due(self, state: _MiniTrvReportState, now: float) -> bool:
+        request_after = self._mini_trv_request_report_after
+        if request_after is None:
+            return False
+        times = [t for t in (state.reported_at, state.requested_at) if t is not None]
+        return not times or now - max(times) >= request_after
+
+    def _mini_trv_missing_status_request_due(
+        self,
+        state: _MiniTrvReportState,
+        now: float,
+    ) -> bool:
+        """Return whether a TRV with no `sIT600I` block should be asked again.
+
+        Retries back off exponentially from the last request; once they are
+        used up, only `mini_trv_request_report_after` applies.
+        """
+        attempts = state.missing_status_attempts
+        if attempts == 0 or state.requested_at is None:
+            return True
+        if attempts <= _MINI_TRV_MISSING_STATUS_MAX_RETRIES:
+            backoff = _MINI_TRV_MISSING_STATUS_BACKOFF_BASE * 2 ** (attempts - 1)
+            if now - state.requested_at >= backoff:
+                return True
+        return self._mini_trv_report_request_due(state, now)
+
+    async def _request_mini_trv_reports(self) -> None:
+        """Ask it600MINITRVs for a status report where one is needed.
+
+        Two cases, each TRV at most once per poll:
+
+        - An online TRV whose record has no `sIT600I` block, which happens
+          after a gateway restart, has no device until the TRV sends a
+          message. Whatever `mini_trv_request_report_after` is, it is asked
+          straight away and, while the block is still missing, retried with
+          exponential backoff, since a write can fail or go unanswered. After
+          the last retry it follows the schedule below; with None it is not
+          asked again.
+        - When `mini_trv_request_report_after` is set, an online TRV that has
+          gone that long without a new report or a request is asked.
+
+        A TRV is skipped while another command sequence for it holds its lock:
+        `set_mini_trv_mode()` asks for a report itself, and a request written
+        during its pause would cancel the mode command. A failed request is
+        logged and counts as a request for the schedule; it does not fail the
+        poll.
+        """
+        for device_id, data in list(self._mini_trv_missing_status.items()):
+            state = self._mini_trv_report_state(device_id)
+            lock = self._mini_trv_command_lock(device_id)
+            if lock.locked() or not self._mini_trv_missing_status_request_due(
+                state, self._mini_trv_report_time()
+            ):
+                continue
+
+            async with lock:
+                state.missing_status_attempts += 1
+                if await self._send_mini_trv_status_request(device_id, data, state):
+                    log = _LOGGER.info if state.missing_status_attempts == 1 else _LOGGER.debug
+                    log(
+                        "it600MINITRV %s has no status on the gateway (usually after "
+                        "a gateway restart); asked it for a status report (attempt %s)",
+                        device_id,
+                        state.missing_status_attempts,
+                    )
+
+        if self._mini_trv_request_report_after is None:
+            return
+
+        for device_id, device in list(self._binary_sensor_devices.items()):
+            if device.model != MODEL_MINI_TRV or not device.available:
+                continue
+            state = self._mini_trv_report_state(device_id)
+            lock = self._mini_trv_command_lock(device_id)
+            if lock.locked() or not self._mini_trv_report_request_due(
+                state, self._mini_trv_report_time()
+            ):
+                continue
+
+            async with lock:
+                if await self._send_mini_trv_status_request(
+                    device_id, device.data, state
+                ):
+                    _LOGGER.debug("Asked it600MINITRV %s for a status report", device_id)
+
+    async def _send_mini_trv_status_request(
+        self,
+        device_id: str,
+        data: dict[str, Any],
+        state: _MiniTrvReportState,
+    ) -> bool:
+        """Write the status request to one it600MINITRV; return whether it was sent.
+
+        The caller holds the TRV's command lock. The gateway answers `success`
+        to any `SetCommand_d`, so only a later poll shows whether it worked.
+        """
+        state.requested_at = self._mini_trv_report_time()
+        try:
+            await self._write_device_data(
+                data,
+                {"sIT600I": {"SetCommand_d": _MINI_TRV_STATUS_REQUEST}},
+            )
+        except (IT600CommandError, IT600ConnectionError) as err:
+            log = _LOGGER.debug if state.request_failed else _LOGGER.warning
+            log(
+                "Could not ask it600MINITRV %s for a status report: %s",
+                device_id,
+                err,
+            )
+            state.request_failed = True
+            return False
+        state.request_failed = False
+        return True
 
     def _require_device(
         self,
@@ -1479,11 +1723,19 @@ class IT600Gateway:
         request_data: dict[str, dict[str, Any]],
     ) -> None:
         """Write one encrypted command envelope for a cached device."""
+        await self._write_device_data(device.data, request_data)
+
+    async def _write_device_data(
+        self,
+        data: dict[str, Any],
+        request_data: dict[str, dict[str, Any]],
+    ) -> None:
+        """Write one encrypted command envelope addressed by a `data` envelope."""
         await self._make_encrypted_request(
             "write",
             {
                 "requestAttr": "write",
-                "id": [{"data": device.data, **request_data}],
+                "id": [{"data": data, **request_data}],
             },
         )
 
@@ -1691,11 +1943,15 @@ class IT600Gateway:
         # Overlapping calls for the same TRV must not interleave: another mode
         # command sent during the pause would get too little time before the
         # status request and could be dropped.
-        async with self._mini_trv_command_lock(device_id):
+        async with self._mini_trv_command_lock(device.unique_id):
             await self._write_device(
                 device, {"sIT600I": {"SetCommand_d": _MINI_TRV_MODE_COMMANDS[mode]}}
             )
             await asyncio.sleep(_MINI_TRV_STATUS_REQUEST_DELAY)
+            # So the next poll does not send a second request straight after.
+            self._mini_trv_report_state(device.unique_id).requested_at = (
+                self._mini_trv_report_time()
+            )
             # The mode command has already been sent, and the TRV reports its new
             # mode without this request, so failing here would misreport the change.
             try:
