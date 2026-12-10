@@ -6,6 +6,7 @@ import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Self, TypeVar
 
 import aiohttp
@@ -26,7 +27,10 @@ from .const import (
     FAN_MODE_HIGH,
     FAN_MODE_LOW,
     FAN_MODE_MEDIUM,
+    HVAC_MODE_AUTO,
     HVAC_MODE_COOL,
+    HVAC_MODE_DRY,
+    HVAC_MODE_FAN_ONLY,
     HVAC_MODE_HEAT,
     HVAC_MODE_OFF,
     PRESET_AWAY,
@@ -77,6 +81,8 @@ from .parsers import (
     PARSING_EXCEPTIONS,
     decode_mini_trv_report,
     device_short_id,
+    is_control_box_summary,
+    is_control_box_zone_summary,
     is_mini_trv_missing_status,
     parse_binary_diagnostic_devices,
     parse_binary_relay_sensor_devices,
@@ -84,6 +90,8 @@ from .parsers import (
     parse_climate_binary_sensor_devices,
     parse_climate_device,
     parse_climate_sensor_devices,
+    parse_control_box_sensor_devices,
+    parse_control_box_zone_sensor_devices,
     parse_cover_device,
     parse_meter_sensor_devices,
     parse_sensor_devices,
@@ -160,6 +168,36 @@ _FAN_COIL_HVAC_MODES = {
     HVAC_MODE_HEAT: SystemMode.HEAT,
     HVAC_MODE_COOL: SystemMode.COOL,
 }
+_ALTH_HVAC_MODES = {
+    HVAC_MODE_HEAT: SystemMode.HEAT,
+    HVAC_MODE_COOL: SystemMode.COOL,
+    HVAC_MODE_AUTO: SystemMode.AUTO,
+    HVAC_MODE_FAN_ONLY: SystemMode.FAN_ONLY,
+    HVAC_MODE_DRY: SystemMode.DRY,
+}
+
+
+# sTimeH.TimeHold as the Altech app writes it for a holiday (docs/altech-sq800.md):
+# a header, then 14-character YYYYMMDDhhmmss slots, "f" when empty: start,
+# empty, end, then five empty slots (120 characters).
+_ALTH_TIME_HOLD_HEADER = "08ffffff"
+_ALTH_TIME_HOLD_SLOT_FORMAT = "%Y%m%d%H%M%S"
+_ALTH_TIME_HOLD_EMPTY_SLOT = "f" * 14
+_ALTH_HOLIDAY_MIN_TEMPERATURE = 5.0
+_ALTH_HOLIDAY_MAX_TEMPERATURE = 35.0
+
+
+def _alth_time_hold(start: datetime, end: datetime) -> str:
+    """Encode the TimeHold of an Altech holiday from ``start`` to ``end``."""
+    return (
+        _ALTH_TIME_HOLD_HEADER
+        + start.strftime(_ALTH_TIME_HOLD_SLOT_FORMAT)
+        + _ALTH_TIME_HOLD_EMPTY_SLOT
+        + end.strftime(_ALTH_TIME_HOLD_SLOT_FORMAT)
+        + _ALTH_TIME_HOLD_EMPTY_SLOT * 5
+    )
+
+
 _SQ610_HVAC_MODES = {
     HVAC_MODE_HEAT: SystemMode.HEAT,
     HVAC_MODE_COOL: SystemMode.COOL,
@@ -587,6 +625,9 @@ class IT600Gateway:
         self._switch_sensor_devices: dict[str, SensorDevice] = {}
         self._meter_sensor_devices: dict[str, SensorDevice] = {}
         self._wiring_centre_sensor_devices: dict[str, SensorDevice] = {}
+        self._control_box_sensor_devices: dict[str, SensorDevice] = {}
+        # UniID -> device "data" envelope for every ALTHRCU800 control box.
+        self._control_boxes: dict[str, dict[str, Any]] = {}
         self._binary_sensor_sensor_devices: dict[str, SensorDevice] = {}
         # One lock per mini TRV, shared by every command sequence sent to it.
         # Ensures a command is executed to completion prior to commencing
@@ -822,6 +863,17 @@ class IT600Gateway:
             filter(lambda x: ("sIT600TH" in x) or ("sTherS" in x), device_items)
         )
         wiring_centres = list(filter(lambda x: "sIT600WC" in x, device_items))
+        control_boxes = list(filter(is_control_box_summary, device_items))
+        control_box_ids = {
+            box["data"]["UniID"]
+            for box in control_boxes
+            if isinstance(box.get("data"), dict) and "UniID" in box["data"]
+        }
+        control_box_zones = [
+            item
+            for item in device_items
+            if isinstance(item, dict) and is_control_box_zone_summary(item, control_box_ids)
+        ]
         binary_sensors = list(filter(is_binary_sensor_summary, device_items))
         sensors = list(filter(lambda x: "sTempS" in x, device_items))
         switches = list(filter(lambda x: "sOnOffS" in x, device_items))
@@ -836,6 +888,8 @@ class IT600Gateway:
             gateway_devices,
             climate_devices,
             wiring_centres,
+            control_boxes,
+            control_box_zones,
             binary_sensors,
             sensors,
             switches,
@@ -848,6 +902,7 @@ class IT600Gateway:
             await self._refresh_gateway_device(gateway_devices)
             await self._refresh_climate_devices(climate_devices)
             await self._refresh_wiring_centre_devices(wiring_centres)
+            await self._refresh_control_box_devices(control_boxes, control_box_zones)
             await self._refresh_binary_sensor_devices(binary_sensors)
             await self._refresh_sensor_devices(sensors)
             await self._refresh_switch_devices(switches)
@@ -1224,6 +1279,65 @@ class IT600Gateway:
         self._climate_binary_sensor_devices = binary_devices
         _LOGGER.debug("Refreshed %s climate devices", len(local_devices))
 
+    async def _refresh_control_box_devices(
+        self,
+        devices: list[Any],
+        zones: list[Any] | None = None,
+    ) -> None:
+        thermostat_names = {
+            device.unique_id.lower(): device.name
+            for device in self._climate_devices.values()
+            if isinstance(device.unique_id, str) and isinstance(device.name, str)
+        }
+        sensor_devices: dict[str, SensorDevice] = {}
+        control_boxes: dict[str, dict[str, Any]] = {}
+
+        for device_status in await self._device_detail_statuses(
+            devices,
+            "control box",
+        ):
+            data = device_status.get("data")
+            unique_id = data.get("UniID") if isinstance(data, dict) else None
+            try:
+                sensors = parse_control_box_sensor_devices(
+                    device_status,
+                    thermostat_names,
+                )
+            except PARSING_EXCEPTIONS as err:
+                self._log_parse_failure("control box", unique_id, err)
+                continue
+
+            if unique_id is not None and isinstance(data, dict):
+                control_boxes[unique_id] = data
+            for sensor in sensors:
+                sensor_devices[sensor.unique_id] = sensor
+
+        for zone_status in await self._device_detail_statuses(
+            zones or [],
+            "control box zone",
+        ):
+            box_name = None
+            zone_data = zone_status.get("data")
+            box_id = zone_data.get("UniID") if isinstance(zone_data, dict) else None
+            box_sensor = sensor_devices.get(box_id) if isinstance(box_id, str) else None
+            if box_sensor is not None:
+                box_name = box_sensor.name
+            try:
+                zone_sensors = parse_control_box_zone_sensor_devices(
+                    zone_status,
+                    thermostat_names,
+                    box_name,
+                )
+            except PARSING_EXCEPTIONS as err:
+                self._log_parse_failure("control box zone", box_id, err)
+                continue
+            for sensor in zone_sensors:
+                sensor_devices[sensor.unique_id] = sensor
+
+        self._control_boxes = control_boxes
+        self._control_box_sensor_devices = sensor_devices
+        _LOGGER.debug("Refreshed %s control box devices", len(control_boxes))
+
     async def _refresh_wiring_centre_devices(
         self,
         devices: list[Any],
@@ -1508,6 +1622,7 @@ class IT600Gateway:
             **self._switch_sensor_devices,
             **self._meter_sensor_devices,
             **self._wiring_centre_sensor_devices,
+            **self._control_box_sensor_devices,
             **self._binary_sensor_sensor_devices,
         }
 
@@ -1521,6 +1636,7 @@ class IT600Gateway:
             or self._switch_sensor_devices.get(device_id)
             or self._meter_sensor_devices.get(device_id)
             or self._wiring_centre_sensor_devices.get(device_id)
+            or self._control_box_sensor_devices.get(device_id)
             or self._binary_sensor_sensor_devices.get(device_id)
         )
 
@@ -1739,6 +1855,41 @@ class IT600Gateway:
             },
         )
 
+    async def set_control_box_zone_damper(self, sensor_id: str, angle: int) -> None:
+        """Set the minimum or maximum opening angle (0-90°) of an Altech control box zone damper.
+
+        ``sensor_id`` is the zone's ``..._damper_min`` or ``..._damper_max`` sensor: it carries the
+        zone endpoint to write. The minimum cannot go above the maximum, nor the other way round,
+        as last polled: two writes within one poll interval are each checked against that poll.
+        """
+
+        if isinstance(angle, bool) or not isinstance(angle, int) or not 0 <= angle <= 90:
+            raise IT600ValidationError("angle must be an int between 0 and 90")
+        if not isinstance(sensor_id, str):
+            raise IT600ValidationError("sensor_id must be a string")
+        if sensor_id.endswith("_damper_min"):
+            field, sibling_id = "SetDamMinP", sensor_id.removesuffix("_min") + "_max"
+        elif sensor_id.endswith("_damper_max"):
+            field, sibling_id = "SetDamMaxP", sensor_id.removesuffix("_max") + "_min"
+        else:
+            raise IT600ValidationError(f"{sensor_id} is not a control box damper sensor")
+        sensor = self._control_box_sensor_devices.get(sensor_id)
+        if sensor is None:
+            raise IT600DeviceNotFoundError(
+                DEVICE_NOT_FOUND_ERROR.format(device_type="control box damper", device_id=sensor_id)
+            )
+        sibling = self._control_box_sensor_devices.get(sibling_id)
+        if sibling is not None and isinstance(sibling.state, int):
+            if field == "SetDamMinP" and angle > sibling.state:
+                raise IT600ValidationError(f"The minimum angle cannot exceed the maximum ({sibling.state}°)")
+            if field == "SetDamMaxP" and angle < sibling.state:
+                raise IT600ValidationError(f"The maximum angle cannot be below the minimum ({sibling.state}°)")
+
+        await self._make_encrypted_request(
+            "write",
+            {"requestAttr": "write", "id": [{"data": sensor.data, "sComm": {field: angle}}]},
+        )
+
     async def _set_switch_device_state(self, device_id: str, is_on: bool) -> None:
         """Set a switch or relay device state."""
         device = self._require_device(device_id, self._switch_devices, "switch")
@@ -1789,6 +1940,22 @@ class IT600Gateway:
             return
         request_data: dict[str, dict[str, Any]]
 
+        if is_altech_model(device.model) and preset == PRESET_OFF:
+            # The Altech app switches a zone off with SystemMode 0, not the standby hold.
+            await self._set_altech_system_mode(device, 0)
+            return
+
+        if is_altech_model(device.model) and preset == PRESET_AWAY:
+            # Away is the Altech holiday: it needs an end date, see set_climate_holiday.
+            return
+
+        if is_altech_model(device.model) and device.holiday_end is not None:
+            # Leaving a holiday through another preset clears its dates too.
+            await self._write_device(device, {"sTimeH": {"SetTimeHoldEnable": 0}})
+        elif is_altech_model(device.model) and device.system_mode == 0:
+            # A preset turns a zone that is off back on, in heat, as leaving standby did.
+            await self._set_altech_system_mode(device, int(SystemMode.HEAT))
+
         if is_fan_coil_model(device.model) or is_altech_model(device.model):
             hold_value = _FAN_COIL_PRESET_HOLD_TYPES.get(
                 preset,
@@ -1822,6 +1989,21 @@ class IT600Gateway:
 
         await self._write_device(device, request_data)
 
+    async def _set_altech_system_mode(self, device: Any, system_mode: int) -> None:
+        """Write the system mode of an Altech SQ800 zone, as the Altech app does.
+
+        Off is SystemMode 0, and the hold is left alone, except that leaving
+        standby (hold 7) also writes permanent hold. On the master zone,
+        ManualSysMode is written too: it makes the other zones follow. It is a
+        separate request, as the writes confirmed on hardware were.
+        """
+        request_data: dict[str, dict[str, Any]] = {"sTherS": {"SetSystemMode": system_mode}}
+        if system_mode and device.hold_type == HoldType.STANDBY:
+            request_data["sComm"] = {"SetHoldType": HoldType.PERMANENT_HOLD}
+        await self._write_device(device, request_data)
+        if device.hvac_master:
+            await self._write_device(device, {"sComm": {"SetManualSysMode": system_mode}})
+
     async def set_climate_device_mode(self, device_id: str, mode: str) -> None:
         """Set a climate HVAC mode supported by the target device."""
 
@@ -1830,19 +2012,11 @@ class IT600Gateway:
         request_data: dict[str, dict[str, Any]]
 
         if is_altech_model(device.model):
-            if mode == HVAC_MODE_OFF:
-                request_data = {"sComm": {"SetHoldType": HoldType.STANDBY}}
-            else:
-                request_data = {
-                    "sTherS": {"SetSystemMode": _FAN_COIL_HVAC_MODES.get(
-                        mode, SystemMode.AUTO,
-                    )}
-                }
-                # Leaving standby needs a hold change too. Keep an active
-                # schedule/Eco preset intact when only changing heat/cool mode.
-                if device.hold_type == HoldType.STANDBY:
-                    request_data["sComm"] = {"SetHoldType": HoldType.PERMANENT_HOLD}
-        elif is_fan_coil_model(device.model):
+            await self._set_altech_system_mode(
+                device, 0 if mode == HVAC_MODE_OFF else int(_ALTH_HVAC_MODES[mode])
+            )
+            return
+        if is_fan_coil_model(device.model):
             request_data = {
                 "sTherS": {"SetSystemMode": _FAN_COIL_HVAC_MODES.get(
                     mode,
@@ -1912,6 +2086,117 @@ class IT600Gateway:
             return
 
         await self._write_device(device, {"sTherUIS": {"SetLockKey": int(locked)}})
+
+    async def set_climate_schedule_enabled(self, device_id: str, enabled: bool) -> None:
+        """Enable or disable the mode schedule of an Altech master thermostat."""
+
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a bool")
+
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        if device.schedule_enabled is None:
+            raise IT600ValidationError(
+                f"Climate device {device_id} does not support the mode schedule"
+            )
+
+        await self._write_device(device, {"sTimeH": {"SetModeScheduleEnable": int(enabled)}})
+
+    async def set_climate_holiday(
+        self,
+        device_id: str,
+        end: datetime,
+        *,
+        hvac_mode: str | None = None,
+        temperature: float | None = None,
+        start: datetime | None = None,
+    ) -> None:
+        """Start a holiday on an Altech thermostat, now (or at ``start``) until ``end``.
+
+        Dates must be naive, in the gateway's local time. ``hvac_mode`` (off, heat or cool) and
+        ``temperature`` (5-35 °C) change the holiday settings the thermostat applies during the
+        holiday; the temperature goes to the cooling setpoint when ``hvac_mode`` is cool, and to
+        the heating setpoint otherwise. Writes the same fields the Altech app sets once a holiday
+        is in effect, one field per request as in the captures.
+        """
+
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        if not is_altech_model(device.model):
+            raise IT600ValidationError(f"Climate device {device_id} does not support holidays")
+        for name, moment in (("end", end), ("start", start)):
+            if moment is not None and not isinstance(moment, datetime):
+                raise IT600ValidationError(f"{name} must be a datetime")
+            if isinstance(moment, datetime) and moment.tzinfo is not None:
+                raise IT600ValidationError(f"{name} must be a naive datetime in the gateway's local time")
+        if temperature is not None and (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, int | float)
+            or not math.isfinite(temperature)
+            or not _ALTH_HOLIDAY_MIN_TEMPERATURE <= temperature <= _ALTH_HOLIDAY_MAX_TEMPERATURE
+        ):
+            raise IT600ValidationError(
+                f"temperature must be between {_ALTH_HOLIDAY_MIN_TEMPERATURE} and "
+                f"{_ALTH_HOLIDAY_MAX_TEMPERATURE} °C"
+            )
+        start = start or datetime.now().replace(microsecond=0)
+        if end <= start:
+            raise IT600ValidationError("The holiday must end after it starts")
+        if hvac_mode is not None and hvac_mode not in (HVAC_MODE_OFF, HVAC_MODE_HEAT, HVAC_MODE_COOL):
+            raise IT600ValidationError(f"Unsupported holiday mode: {hvac_mode}")
+
+        settings: dict[str, int] = {}
+        if hvac_mode is not None:
+            settings["SetHolidaySysMode"] = 0 if hvac_mode == HVAC_MODE_OFF else int(_ALTH_HVAC_MODES[hvac_mode])
+        if temperature is not None:
+            field = "SetHolidayCoolingSetpoint" if hvac_mode == HVAC_MODE_COOL else "SetHolidayHeatingSetpoint"
+            settings[field] = round(temperature * 100)
+        for field, value in settings.items():
+            await self._write_device(device, {"sComm": {field: value}})
+
+        await self._write_device(device, {"sTimeH": {"SetTimeHold": _alth_time_hold(start, end)}})
+        await self._write_device(device, {"sTimeH": {"SetTimeHoldEnable": 1}})
+        await self._write_device(device, {"sComm": {"SetHoldType": int(HoldType.HOLIDAY)}})
+
+    async def cancel_climate_holiday(self, device_id: str) -> None:
+        """End the holiday of an Altech thermostat: back to its schedule."""
+
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        if not is_altech_model(device.model):
+            raise IT600ValidationError(f"Climate device {device_id} does not support holidays")
+        await self._write_device(device, {"sTimeH": {"SetTimeHoldEnable": 0}})
+        await self._write_device(device, {"sComm": {"SetHoldType": int(HoldType.FOLLOW_SCHEDULE)}})
+
+    async def set_climate_optimum_start(self, device_id: str, enabled: bool) -> None:
+        """Enable or disable optimum start on an Altech thermostat."""
+        await self._set_alth_flag(device_id, enabled, "optimum_start", "SetOptimizeStart")
+
+    async def set_climate_optimum_stop(self, device_id: str, enabled: bool) -> None:
+        """Enable or disable optimum stop on an Altech thermostat."""
+        await self._set_alth_flag(device_id, enabled, "optimum_stop", "SetOptimizeStop")
+
+    async def _set_alth_flag(self, device_id: str, enabled: bool, attribute: str, field: str) -> None:
+        """Write one 0/1 sComm setting of an Altech thermostat that reports ``attribute``."""
+
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a bool")
+
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        if getattr(device, attribute) is None:
+            label = attribute.replace("_", " ")
+            raise IT600ValidationError(f"Climate device {device_id} does not support {label}")
+
+        await self._write_device(device, {"sComm": {field: int(enabled)}})
+
+    async def set_climate_temperature_offset(self, device_id: str, offset: float) -> None:
+        """Set the temperature offset (-3.0 to 3.0 °C, 0.1 steps) of an Altech thermostat."""
+
+        if isinstance(offset, bool) or not isinstance(offset, int | float) or not -3 <= offset <= 3:
+            raise IT600ValidationError("offset must be between -3.0 and 3.0 °C")
+
+        device = self._require_device(device_id, self._climate_devices, "climate")
+        if device.temperature_offset is None:
+            raise IT600ValidationError(f"Climate device {device_id} does not support a temperature offset")
+
+        await self._write_device(device, {"sTherS": {"SetTempCalibration_x10": round(offset * 10)}})
 
     async def set_mini_trv_mode(self, device_id: str, mode: MiniTrvMode) -> None:
         """Set an it600MINITRV to Auto, Manual On (open) or Manual Off (closed).
