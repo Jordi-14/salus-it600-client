@@ -8,7 +8,8 @@ The model gate is specific to ALTHRSQ800WRF and does not classify it as an
 FC600. The parser shares the thermostat-section handling, allowing an absent
 fan section. Fan controls require an actually reported, recognized fan mode.
 
-Mode Off writes hold 7. A heat/cool/auto request made while in standby writes
+Mode Off and the `Off` preset write `SystemMode 0`, as the Altech app does (see
+below). A heat/cool/auto request made while in standby writes
 the numeric system mode and hold 2 together. Active mode changes preserve the
 existing schedule or Eco hold. A caller can restore a desired preset after
 leaving standby; the HA integration uses this to remember the previous preset.
@@ -48,8 +49,10 @@ gateway's `Set<Field>` convention and the mode schedule one
 
 **Off.** In every capture, the Altech app switches a zone off with
 `SystemMode = 0` (and `ManualSysMode = 0` on the master), leaving `HoldType`
-untouched (0, follow schedule). See the next commit for reading and writing it
-that way.
+untouched (0, follow schedule). So `SystemMode 0` reads as off (as does the
+standby hold 7), and HVAC mode off writes `SetSystemMode 0` (plus
+`SetManualSysMode 0` on the master), from HVAC mode off and from the `Off`
+preset alike.
 
 **Holiday.** Scheduling a holiday in the app writes nothing holiday-related to
 the thermostats: the app sends it, to every zone, when the holiday starts. While

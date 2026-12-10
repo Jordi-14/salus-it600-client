@@ -204,8 +204,11 @@ def _sq610_preset_modes(hold_type: int) -> tuple[str, ...]:
 def _fan_coil_hvac_mode(system_mode: int | None, *, is_altech: bool = False) -> str:
     """Return the FC600 Home Assistant-style HVAC mode.
 
-    Altech SQ800 controllers also report fan only (7) and dry (8).
+    Altech SQ800 controllers also report fan only (7) and dry (8), and the
+    Altech app switches them off with SystemMode 0.
     """
+    if is_altech and system_mode == 0:
+        return HVAC_MODE_OFF
     if is_altech and system_mode == SystemMode.FAN_ONLY:
         return HVAC_MODE_FAN_ONLY
     if is_altech and system_mode == SystemMode.DRY:
@@ -222,9 +225,12 @@ def _fan_coil_hvac_action(
     hold_type: int,
     system_mode: int | None,
     running_state: int | None,
+    is_altech: bool = False,
 ) -> str:
     """Return the FC600 current action from system and running state."""
     if hold_type == HoldType.STANDBY:
+        return CURRENT_HVAC_OFF
+    if is_altech and system_mode == 0:
         return CURRENT_HVAC_OFF
     if running_state == RunningState.IDLE:
         return CURRENT_HVAC_IDLE
@@ -239,11 +245,16 @@ def _fan_coil_hvac_action(
     return CURRENT_HVAC_IDLE
 
 
-def _fan_coil_preset_mode(hold_type: int, is_altech: bool = False) -> str:
-    """Return the FC600 preset corresponding to HoldType."""
+def _fan_coil_preset_mode(
+    hold_type: int, is_altech: bool = False, system_mode: int | None = None
+) -> str:
+    """Return the FC600 preset corresponding to HoldType.
+
+    An Altech zone switched off (SystemMode 0) reports Off, outside a holiday.
+    """
     if is_altech and hold_type == HoldType.HOLIDAY:
         return PRESET_AWAY
-    if hold_type == HoldType.STANDBY:
+    if hold_type == HoldType.STANDBY or (is_altech and system_mode == 0):
         return PRESET_OFF
     if hold_type == HoldType.PERMANENT_HOLD:
         return PRESET_PERMANENT_HOLD
@@ -254,7 +265,9 @@ def _fan_coil_preset_mode(hold_type: int, is_altech: bool = False) -> str:
     return PRESET_FOLLOW_SCHEDULE
 
 
-def _fan_coil_preset_modes(hold_type: int, is_altech: bool = False) -> tuple[str, ...]:
+def _fan_coil_preset_modes(
+    hold_type: int, is_altech: bool = False, system_mode: int | None = None
+) -> tuple[str, ...]:
     """Return FC600 presets, adding Schedule Override (or Altech Away) only while active."""
     return _normalized_preset_modes(
         (
@@ -263,7 +276,7 @@ def _fan_coil_preset_modes(hold_type: int, is_altech: bool = False) -> tuple[str
             PRESET_ECO,
             PRESET_OFF,
         ),
-        _fan_coil_preset_mode(hold_type, is_altech),
+        _fan_coil_preset_mode(hold_type, is_altech, system_mode),
     )
 
 
@@ -582,6 +595,7 @@ def _parse_fan_coil_climate_device(
             hold_type=hold_type,
             system_mode=system_mode,
             running_state=running_state,
+            is_altech=is_altech,
         ),
         hvac_modes=(
             (
@@ -595,8 +609,8 @@ def _parse_fan_coil_climate_device(
             if is_altech
             else (HVAC_MODE_HEAT, HVAC_MODE_COOL, HVAC_MODE_AUTO)
         ),
-        preset_mode=_fan_coil_preset_mode(hold_type, is_altech),
-        preset_modes=_fan_coil_preset_modes(hold_type, is_altech),
+        preset_mode=_fan_coil_preset_mode(hold_type, is_altech, system_mode),
+        preset_modes=_fan_coil_preset_modes(hold_type, is_altech, system_mode),
         fan_mode=_fan_coil_fan_mode(fan_mode) if supports_fan else None,
         fan_modes=(
             FAN_MODE_AUTO,

@@ -1940,6 +1940,11 @@ class IT600Gateway:
             return
         request_data: dict[str, dict[str, Any]]
 
+        if is_altech_model(device.model) and preset == PRESET_OFF:
+            # The Altech app switches a zone off with SystemMode 0, not the standby hold.
+            await self._set_altech_system_mode(device, 0)
+            return
+
         if is_altech_model(device.model) and preset == PRESET_AWAY:
             # Away is the Altech holiday: it needs an end date, see set_climate_holiday.
             return
@@ -1947,6 +1952,9 @@ class IT600Gateway:
         if is_altech_model(device.model) and device.holiday_end is not None:
             # Leaving a holiday through another preset clears its dates too.
             await self._write_device(device, {"sTimeH": {"SetTimeHoldEnable": 0}})
+        elif is_altech_model(device.model) and device.system_mode == 0:
+            # A preset turns a zone that is off back on, in heat, as leaving standby did.
+            await self._set_altech_system_mode(device, int(SystemMode.HEAT))
 
         if is_fan_coil_model(device.model) or is_altech_model(device.model):
             hold_value = _FAN_COIL_PRESET_HOLD_TYPES.get(
@@ -1981,6 +1989,21 @@ class IT600Gateway:
 
         await self._write_device(device, request_data)
 
+    async def _set_altech_system_mode(self, device: Any, system_mode: int) -> None:
+        """Write the system mode of an Altech SQ800 zone, as the Altech app does.
+
+        Off is SystemMode 0, and the hold is left alone, except that leaving
+        standby (hold 7) also writes permanent hold. On the master zone,
+        ManualSysMode is written too: it makes the other zones follow. It is a
+        separate request, as the writes confirmed on hardware were.
+        """
+        request_data: dict[str, dict[str, Any]] = {"sTherS": {"SetSystemMode": system_mode}}
+        if system_mode and device.hold_type == HoldType.STANDBY:
+            request_data["sComm"] = {"SetHoldType": HoldType.PERMANENT_HOLD}
+        await self._write_device(device, request_data)
+        if device.hvac_master:
+            await self._write_device(device, {"sComm": {"SetManualSysMode": system_mode}})
+
     async def set_climate_device_mode(self, device_id: str, mode: str) -> None:
         """Set a climate HVAC mode supported by the target device."""
 
@@ -1989,20 +2012,11 @@ class IT600Gateway:
         request_data: dict[str, dict[str, Any]]
 
         if is_altech_model(device.model):
-            if mode == HVAC_MODE_OFF:
-                request_data = {"sComm": {"SetHoldType": HoldType.STANDBY}}
-            else:
-                system_mode = int(_ALTH_HVAC_MODES[mode])
-                request_data = {"sTherS": {"SetSystemMode": system_mode}}
-                # Leaving standby needs a hold change too. Keep an active
-                # schedule/Eco preset intact when only changing heat/cool mode.
-                if device.hold_type == HoldType.STANDBY:
-                    request_data["sComm"] = {"SetHoldType": HoldType.PERMANENT_HOLD}
-                if device.hvac_master:
-                    # As the Altech app does: ManualSysMode on the master makes the other zones follow.
-                    await self._write_device(device, request_data)
-                    request_data = {"sComm": {"SetManualSysMode": system_mode}}
-        elif is_fan_coil_model(device.model):
+            await self._set_altech_system_mode(
+                device, 0 if mode == HVAC_MODE_OFF else int(_ALTH_HVAC_MODES[mode])
+            )
+            return
+        if is_fan_coil_model(device.model):
             request_data = {
                 "sTherS": {"SetSystemMode": _FAN_COIL_HVAC_MODES.get(
                     mode,

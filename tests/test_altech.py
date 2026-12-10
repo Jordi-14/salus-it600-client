@@ -101,8 +101,7 @@ def test_reported_fan_keeps_existing_controls():
 
 
 @pytest.mark.parametrize("preset,hold", [
-    (PRESET_OFF, 7), (PRESET_PERMANENT_HOLD, 2),
-    (PRESET_FOLLOW_SCHEDULE, 0), (PRESET_ECO, 10),
+    (PRESET_PERMANENT_HOLD, 2), (PRESET_FOLLOW_SCHEDULE, 0), (PRESET_ECO, 10),
 ])
 async def test_presets_use_scomm(preset, hold):
     gateway, session = gateway_with(altech_status())
@@ -128,10 +127,22 @@ async def test_active_mode_change_preserves_schedule_or_eco(hold):
     assert payload(session) == {"sTherS": {"SetSystemMode": 3}}
 
 
-async def test_direct_off_uses_standby_without_changing_system_mode():
+async def test_off_preset_writes_system_mode_zero_like_the_altech_app():
+    gateway, session = gateway_with(altech_status())
+    await gateway.set_climate_device_preset("altech-1", PRESET_OFF)
+    assert payload(session) == {"sTherS": {"SetSystemMode": 0}}
+
+
+async def test_direct_off_writes_system_mode_zero_like_the_altech_app():
     gateway, session = gateway_with(altech_status())
     await gateway.set_climate_device_mode("altech-1", HVAC_MODE_OFF)
-    assert payload(session) == {"sComm": {"SetHoldType": 7}}
+    assert payload(session) == {"sTherS": {"SetSystemMode": 0}}
+
+
+def test_system_mode_zero_reads_as_off_without_standby():
+    device = parse_climate_device(altech_status(hold=0, mode=0))
+    assert device.hvac_mode == HVAC_MODE_OFF
+    assert device.hvac_action == "off"
 
 
 @pytest.mark.parametrize("mode,key", [

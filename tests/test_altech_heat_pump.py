@@ -50,6 +50,18 @@ def _device(system_mode: int = 0, hold_type: int = 0, master: int = 0):
 
 
 class AlthParsingTest(unittest.TestCase):
+    def test_system_mode_zero_is_off(self) -> None:
+        device = _device(system_mode=0)
+        self.assertEqual(device.hvac_mode, "off")
+        self.assertEqual(device.hvac_action, "off")
+        self.assertIn("off", device.hvac_modes)
+
+    def test_off_zone_reports_the_off_preset_outside_a_holiday(self) -> None:
+        self.assertEqual(_device(system_mode=0).preset_mode, "Off")
+        self.assertEqual(_device(system_mode=4).preset_mode, "Follow Schedule")
+        holiday = parse_climate_device(_holiday_payload())
+        self.assertEqual(holiday.preset_mode, "Away")
+
     def test_heat_cool_fan_and_dry_modes(self) -> None:
         self.assertEqual(_device(system_mode=4).hvac_mode, "heat")
         self.assertEqual(_device(system_mode=3).hvac_mode, "cool")
@@ -133,7 +145,7 @@ class AlthHolidayParsingTest(unittest.TestCase):
         self.assertEqual(device.holiday_end, datetime(2026, 12, 5, 16, 40))
 
     def test_no_holiday(self) -> None:
-        device = _device()
+        device = _device(system_mode=4)
         self.assertEqual(device.preset_mode, "Follow Schedule")
         self.assertNotIn("Away", device.preset_modes)
         self.assertIsNone(device.holiday_end)
@@ -173,9 +185,35 @@ class AlthWriteTest(unittest.IsolatedAsyncioTestCase):
             await gateway.set_climate_device_mode(device.unique_id, mode)
             self.assertEqual(self._writes(request), [{"sTherS": {"SetSystemMode": code}}])
 
+    async def test_off_preset_writes_system_mode_zero(self) -> None:
+        device = _device(system_mode=4, hold_type=0)
+        gateway, request = await self._gateway(device)
+        await gateway.set_climate_device_preset(device.unique_id, "Off")
+        self.assertEqual(self._writes(request), [{"sTherS": {"SetSystemMode": 0}}])
+
+
+    async def test_master_off_preset_also_writes_manual_sys_mode(self) -> None:
+        device = _device(system_mode=4, master=1)
+        gateway, request = await self._gateway(device)
+        await gateway.set_climate_device_preset(device.unique_id, "Off")
+        self.assertEqual(
+            self._writes(request),
+            [{"sTherS": {"SetSystemMode": 0}}, {"sComm": {"SetManualSysMode": 0}}],
+        )
+
+
+    async def test_preset_turns_an_off_zone_back_on_in_heat(self) -> None:
+        device = _device(system_mode=0)
+        gateway, request = await self._gateway(device)
+        await gateway.set_climate_device_preset(device.unique_id, "Permanent Hold")
+        self.assertEqual(
+            self._writes(request),
+            [{"sTherS": {"SetSystemMode": 4}}, {"sComm": {"SetHoldType": 2}}],
+        )
+
     async def test_master_mode_change_also_writes_manual_sys_mode(self) -> None:
-        for mode, code in (("heat", 4), ("cool", 3)):
-            device = _device(system_mode=0, master=1)
+        for mode, code in (("heat", 4), ("cool", 3), ("off", 0)):
+            device = _device(system_mode=4, master=1)
             self.assertTrue(device.hvac_master)
             gateway, request = await self._gateway(device)
             await gateway.set_climate_device_mode(device.unique_id, mode)
