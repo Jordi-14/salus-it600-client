@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Altech air-to-air heat pump (ALTHRSQ800WRF zone thermostats + ALTHRCU800
+  control box).** Based on real captures of the Altech app on a UG800 /
+  ALTHCU800 installation (see `docs/altech-sq800.md`):
+  - Fan only (`SystemMode` 7) and dry (8) modes.
+  - The master zone (`sComm.HVACMaster`) also gets `SetManualSysMode` on a mode
+    change, as the app does, so the other zones follow it.
+  - Mode schedule of the master (`sTimeH.ModeScheduleEnable`):
+    `schedule_enabled`, `set_climate_schedule_enabled()`.
+  - Humidity (`sHumiS`), battery level (`sPowerS.BatteryRemaining`, instead of a
+    door-sensor voltage curve that always read 100 %) and a battery problem
+    binary sensor.
+  - Optimum start / stop (`sComm.OptimizeStart` / `OptimizeStop`) and
+    temperature offset (`sTherS.TempCalibration_x10`), with setters.
+  - Holiday: `HoldType` 3, shown as the `Away` preset while active, with
+    `holiday_start` / `holiday_end` decoded from `sTimeH.TimeHold`;
+    `set_climate_holiday()` / `cancel_climate_holiday()`.
+  - ALTHRCU800 control box: read-only sensors (master mode and fan, running and
+    error status, running time, master thermostat, signal), per-zone damper
+    output and min / max angles, and `set_control_box_zone_damper()`.
+  - `scripts/dump_altech.py`: read-only dump of every Altech block, to compare
+    before / after a change made in the Altech app.
+
 ## 0.9.0b2 - 2026-12-09
 
 - **Fix: it600MINITRVs could stay unavailable for hours after a gateway
