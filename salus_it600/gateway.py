@@ -5,7 +5,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Self, TypeVar
 
@@ -196,6 +196,31 @@ def _alth_time_hold(start: datetime, end: datetime) -> str:
         + end.strftime(_ALTH_TIME_HOLD_SLOT_FORMAT)
         + _ALTH_TIME_HOLD_EMPTY_SLOT * 5
     )
+
+
+def _altech_master(devices: dict[str, ClimateDevice]) -> ClimateDevice | None:
+    """Return the Altech master zone: a gateway has one control box, so one master."""
+    masters = [d for d in devices.values() if is_altech_model(d.model) and d.hvac_master]
+    return masters[0] if len(masters) == 1 else None
+
+
+def _restrict_altech_follower_modes(devices: dict[str, ClimateDevice]) -> dict[str, ClimateDevice]:
+    """Offer an Altech follower zone only off and the master's mode, as the Altech app does."""
+    master = _altech_master(devices)
+    if master is None:
+        return devices
+    restricted = dict(devices)
+    for unique_id, device in devices.items():
+        if not is_altech_model(device.model) or device.hvac_master:
+            continue
+        # The follower's own mode stays listed while it catches up with the master.
+        modes = dict.fromkeys(
+            mode
+            for mode in (HVAC_MODE_OFF, master.hvac_mode, device.hvac_mode)
+            if mode in device.hvac_modes
+        )
+        restricted[unique_id] = replace(device, hvac_modes=tuple(modes))
+    return restricted
 
 
 _SQ610_HVAC_MODES = {
@@ -1275,7 +1300,7 @@ class IT600Gateway:
             for binary_sensor in binary_sensors:
                 binary_devices[binary_sensor.unique_id] = binary_sensor
 
-        self._climate_devices = local_devices
+        self._climate_devices = _restrict_altech_follower_modes(local_devices)
         self._climate_device_ids_by_short_id = device_ids_by_short_id
         self._climate_sensor_devices = sensor_devices
         self._climate_binary_sensor_devices = binary_devices
@@ -1961,8 +1986,9 @@ class IT600Gateway:
             # Leaving a holiday through another preset clears its dates too.
             await self._write_device(device, {"sTimeH": {"SetTimeHoldEnable": 0}})
         elif is_altech_model(device.model) and device.system_mode == 0:
-            # A preset turns a zone that is off back on, in heat, as leaving standby did.
-            await self._set_altech_system_mode(device, int(SystemMode.HEAT))
+            # A preset turns an off zone back on: a follower in the master's mode, the master
+            # only once a mode is chosen, as it is never guessed.
+            await self._set_altech_system_mode(device, self._altech_resume_system_mode(device))
 
         if is_fan_coil_model(device.model) or is_altech_model(device.model):
             hold_value = _FAN_COIL_PRESET_HOLD_TYPES.get(
@@ -1996,6 +2022,17 @@ class IT600Gateway:
             }
 
         await self._write_device(device, request_data)
+
+    def _altech_resume_system_mode(self, device: ClimateDevice) -> int:
+        """Return the system mode an off Altech zone turns back on in: the master's."""
+        master = _altech_master(self._climate_devices)
+        if device.hvac_master or master is None:
+            raise IT600ValidationError(f"Climate device {device.unique_id} is off: choose an HVAC mode")
+        if not master.system_mode:
+            raise IT600ValidationError(
+                f"Climate device {device.unique_id} cannot turn on while the master zone is off"
+            )
+        return int(master.system_mode)
 
     async def _set_altech_system_mode(self, device: Any, system_mode: int) -> None:
         """Write the system mode of an Altech SQ800 zone, as the Altech app does.
@@ -2122,9 +2159,10 @@ class IT600Gateway:
 
         Dates must be naive, in the gateway's local time. ``hvac_mode`` (off, heat or cool) and
         ``temperature`` (5-35 °C) change the holiday settings the thermostat applies during the
-        holiday; the temperature goes to the cooling setpoint when ``hvac_mode`` is cool, and to
-        the heating setpoint otherwise. Writes the same fields the Altech app sets once a holiday
-        is in effect, one field per request as in the captures.
+        holiday; a temperature needs ``hvac_mode``, and goes to the cooling setpoint when it is
+        cool, to the heating setpoint otherwise (the app pairs off with a heating setpoint).
+        Writes the same fields the Altech app sets once a holiday is in effect, one field per
+        request as in the captures.
         """
 
         device = self._require_device(device_id, self._climate_devices, "climate")
@@ -2150,6 +2188,9 @@ class IT600Gateway:
             raise IT600ValidationError("The holiday must end after it starts")
         if hvac_mode is not None and hvac_mode not in (HVAC_MODE_OFF, HVAC_MODE_HEAT, HVAC_MODE_COOL):
             raise IT600ValidationError(f"Unsupported holiday mode: {hvac_mode}")
+        if temperature is not None and hvac_mode is None:
+            # The setpoint the temperature goes to depends on the mode, so it is not guessed.
+            raise IT600ValidationError("A holiday temperature needs an hvac_mode")
 
         settings: dict[str, int] = {}
         if hvac_mode is not None:

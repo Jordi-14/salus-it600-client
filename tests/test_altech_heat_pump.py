@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import copy
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 from salus_it600.exceptions import IT600ValidationError
-from salus_it600.gateway import IT600Gateway
+from salus_it600.gateway import IT600Gateway, _restrict_altech_follower_modes
 from salus_it600.parsers import parse_climate_device
 from salus_it600.parsers.climate import (
     parse_climate_binary_sensor_devices,
@@ -46,6 +47,14 @@ def _device(system_mode: int = 0, hold_type: int = 0, master: int = 0):
     payload["sTherS"]["SystemMode"] = system_mode
     payload["sComm"]["HoldType"] = hold_type
     payload["sComm"]["HVACMaster"] = master
+    return parse_climate_device(payload)
+
+
+def _master(system_mode: int):
+    payload = copy.deepcopy(ZONE_1)
+    payload["data"]["UniID"] = "001e5e0900000003"
+    payload["sTherS"]["SystemMode"] = system_mode
+    payload["sComm"]["HVACMaster"] = 1
     return parse_climate_device(payload)
 
 
@@ -168,9 +177,11 @@ class AlthHolidayParsingTest(unittest.TestCase):
 
 
 class AlthWriteTest(unittest.IsolatedAsyncioTestCase):
-    async def _gateway(self, device) -> tuple[IT600Gateway, AsyncMock]:
+    async def _gateway(self, device, *, master=None) -> tuple[IT600Gateway, AsyncMock]:
         gateway = IT600Gateway(host="1.2.3.4", euid="001E5E0D32906128")
         gateway._climate_devices = {device.unique_id: device}
+        if master is not None:
+            gateway._climate_devices[master.unique_id] = master
         request = AsyncMock()
         gateway._make_encrypted_request = request
         return gateway, request
@@ -213,14 +224,26 @@ class AlthWriteTest(unittest.IsolatedAsyncioTestCase):
         )
 
 
-    async def test_preset_turns_an_off_zone_back_on_in_heat(self) -> None:
-        device = _device(system_mode=0)
-        gateway, request = await self._gateway(device)
-        await gateway.set_climate_device_preset(device.unique_id, "Permanent Hold")
+    async def test_preset_turns_an_off_follower_back_on_in_the_master_mode(self) -> None:
+        follower = _device(system_mode=0)
+        gateway, request = await self._gateway(follower, master=_master(system_mode=3))
+        await gateway.set_climate_device_preset(follower.unique_id, "Permanent Hold")
         self.assertEqual(
             self._writes(request),
-            [{"sTherS": {"SetSystemMode": 4}}, {"sComm": {"SetHoldType": 2}}],
+            [{"sTherS": {"SetSystemMode": 3}}, {"sComm": {"SetHoldType": 2}}],
         )
+
+    async def test_preset_does_not_guess_a_mode(self) -> None:
+        follower = _device(system_mode=0)
+        for device, master in (
+            (follower, _master(system_mode=0)),  # master off: the follower cannot turn on
+            (follower, None),  # no master known
+            (_master(system_mode=0), None),  # the master itself
+        ):
+            gateway, request = await self._gateway(device, master=master)
+            with self.assertRaises(IT600ValidationError):
+                await gateway.set_climate_device_preset(device.unique_id, "Permanent Hold")
+            request.assert_not_called()
 
     async def test_master_mode_change_also_writes_manual_sys_mode(self) -> None:
         for mode, code in (("heat", 4), ("cool", 3), ("off", 0)):
@@ -298,6 +321,13 @@ class AlthWriteTest(unittest.IsolatedAsyncioTestCase):
                 {"sComm": {"SetHoldType": 3}},
             ],
         )
+
+    async def test_holiday_temperature_needs_a_mode(self) -> None:
+        device = _device()
+        gateway, request = await self._gateway(device)
+        with self.assertRaises(IT600ValidationError):
+            await gateway.set_climate_holiday(device.unique_id, datetime(2099, 1, 1), temperature=25)
+        request.assert_not_called()
 
     async def test_holiday_cool_temperature_goes_to_the_cooling_setpoint(self) -> None:
         device = _device()
@@ -399,3 +429,38 @@ class AlthModeScheduleParsingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlthFollowerModesTest(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _devices(*devices) -> dict:
+        return _restrict_altech_follower_modes({d.unique_id: d for d in devices})
+
+    def test_follower_offers_off_and_the_master_mode(self) -> None:
+        devices = self._devices(_device(system_mode=3), _master(system_mode=3))
+        self.assertEqual(devices["001e5e0900000002"].hvac_modes, ("off", "cool"))
+        self.assertEqual(len(devices["001e5e0900000003"].hvac_modes), 6)
+
+    def test_follower_offers_only_off_while_the_master_is_off(self) -> None:
+        devices = self._devices(_device(system_mode=0), _master(system_mode=0))
+        self.assertEqual(devices["001e5e0900000002"].hvac_modes, ("off",))
+
+    def test_follower_keeps_its_own_mode_while_catching_up(self) -> None:
+        devices = self._devices(_device(system_mode=4), _master(system_mode=3))
+        self.assertEqual(devices["001e5e0900000002"].hvac_modes, ("off", "cool", "heat"))
+
+    def test_without_a_single_master_nothing_changes(self) -> None:
+        follower = _device(system_mode=4)
+        other = _master(system_mode=3)
+        second = parse_climate_device({**copy.deepcopy(ZONE_1), "data": {**ZONE_1["data"], "UniID": "x"}})
+        for devices in ((follower,), (follower, other, replace(second, hvac_master=True))):
+            self.assertEqual(self._devices(*devices)["001e5e0900000002"].hvac_modes, follower.hvac_modes)
+
+    async def test_follower_rejects_another_mode_than_the_master(self) -> None:
+        gateway = IT600Gateway(host="1.2.3.4", euid="001E5E0D32906128")
+        gateway._climate_devices = self._devices(_device(system_mode=3), _master(system_mode=3))
+        request = AsyncMock()
+        gateway._make_encrypted_request = request
+        with self.assertRaises(IT600ValidationError):
+            await gateway.set_climate_device_mode("001e5e0900000002", "heat")
+        request.assert_not_called()
