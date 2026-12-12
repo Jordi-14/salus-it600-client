@@ -72,6 +72,13 @@ class ControlBoxDamperWriteTest(unittest.IsolatedAsyncioTestCase):
             await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_min", 60)
         await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_min", 30)
 
+    async def test_an_accepted_write_replaces_the_earlier_ones(self) -> None:
+        gateway, request = await self._gateway()
+        await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_min", 30)
+        await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_min", 10)
+        await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_max", 20)
+        self.assertEqual(request.call_count, 3)
+
     async def test_a_poll_clears_the_written_angles(self) -> None:
         gateway, _ = await self._gateway()
         await gateway.set_control_box_zone_damper("001e5e0900000001_zone2_damper_min", 60)

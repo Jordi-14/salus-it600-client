@@ -1888,8 +1888,8 @@ class IT600Gateway:
 
         ``sensor_id`` is the zone's ``..._damper_min`` or ``..._damper_max`` sensor: it carries the
         zone endpoint to write. The minimum cannot go above the maximum, nor the other way round:
-        until the next poll, a write is checked against the polled angles and every angle written
-        since, failed writes included, as the gateway may have applied them.
+        until the next poll, a write is checked against the polled angles, the last accepted
+        write, and any failed write since, as the gateway may have applied it.
         """
 
         if isinstance(angle, bool) or not isinstance(angle, int) or not 0 <= angle <= 90:
@@ -1916,11 +1916,14 @@ class IT600Gateway:
         if sibling_angles and field == "SetDamMaxP" and angle < (limit := max(sibling_angles)):
             raise IT600ValidationError(f"The maximum angle cannot be below the minimum ({limit}°)")
 
+        # A failed write may still have been applied, so it stays a possible angle until the
+        # next poll; once the gateway accepts a write, the angle is known.
         self._pending_damper_angles.setdefault(sensor_id, []).append(angle)
         await self._make_encrypted_request(
             "write",
             {"requestAttr": "write", "id": [{"data": sensor.data, "sComm": {field: angle}}]},
         )
+        self._pending_damper_angles[sensor_id] = [angle]
 
     async def _set_switch_device_state(self, device_id: str, is_on: bool) -> None:
         """Set a switch or relay device state."""
