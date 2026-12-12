@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from .const import HVAC_MODE_COOL, HVAC_MODE_HEAT, HoldType, RunningState, SystemMode
@@ -364,6 +365,19 @@ class ClimateDevice:
     advanced_settings: ThermostatAdvancedSettings | None = None
     supports_comfort_warm_floor: bool = False
     supports_display_resolution: bool = False
+    # Altech master thermostat only: sTimeH.ModeScheduleEnable. None when not supported.
+    schedule_enabled: bool | None = None
+    # Altech only: sComm.HVACMaster, the zone thermostat that drives the other zones.
+    hvac_master: bool = False
+    # Altech only: sComm.OptimizeStart, start early to reach the setpoint on time. None when not supported.
+    optimum_start: bool | None = None
+    # Altech only: sComm.OptimizeStop, stop early before the schedule ends. None when not supported.
+    optimum_stop: bool | None = None
+    # Altech only: sTherS.TempCalibration_x10, offset added to the measured temperature (°C).
+    temperature_offset: float | None = None
+    # Altech only, while a holiday is set: its start and end, gateway local time (sTimeH.TimeHold).
+    holiday_start: datetime | None = None
+    holiday_end: datetime | None = None
 
     def __post_init__(self) -> None:
         """Normalize mutable constructor inputs for a frozen snapshot."""
