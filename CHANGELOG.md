@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0b3 - 2026-12-13
+
+- Add Altech heat pump fan-only/dry modes, master/follower mode handling and safe resume without guessing Heat.
+- Add holiday controls, optimum start/stop, temperature offset, mode schedule and corrected battery readings.
+- Add ALTHRCU800 control box and zone sensors, with guarded damper limit writes.
+- Require an explicit mode when setting a holiday temperature.
+- Some new Altech writes still await hardware validation; this is a testing release.
+
 ## 0.9.0b2 - 2026-12-09
 
 - **Fix: it600MINITRVs could stay unavailable for hours after a gateway
