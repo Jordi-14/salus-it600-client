@@ -17,6 +17,7 @@ from ..const import (
 from ..device_models import (
     DOOR_VOLTAGE_MODELS,
     ENERGY_METER_VOLTAGE_MODELS,
+    MODEL_EL600T,
     TRV_VOLTAGE_MODELS,
     WINDOW_VOLTAGE_MODELS,
     model_identifier,
@@ -276,12 +277,15 @@ def _signal_sensor_devices(
     """
     sit600i = device_status.get("sIT600I")
     payload = sit600i if isinstance(sit600i, dict) else {}
+    diagnostics = device_status.get("sDiadS") if model_identifier(device_status) == MODEL_EL600T else None
     retained = previous_sensors if previous_sensors is not None else {}
 
     sensors: list[SensorDevice] = []
     for spec in _SIGNAL_SENSOR_SPECS:
         unique_id = f"{base_unique_id}_{spec.id_suffix}"
         state: Any = _signal_reading(payload, spec.payload_field)
+        if state is None and isinstance(diagnostics, dict):
+            state = _signal_reading(diagnostics, spec.payload_field)
         if state is None:
             previous = retained.get(unique_id)
             if previous is None:

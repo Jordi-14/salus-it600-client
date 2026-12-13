@@ -12,6 +12,7 @@ An asynchronous Python client for **local** control and monitoring of [Salus iT6
 | **SQ610 / SQ610RF Quantum** | Off/heat modes, cool mode when the thermostat reports cooling support, Away / Permanent Hold / Follow Schedule presets, reported Schedule Override state, normalized humidity, floor temperature (external probe), battery level, 0.1 °C precision, read-only decoded Advanced Settings |
 | **FC600 fan-coil** | Off/heat/cool modes, Follow Schedule / Permanent Hold / Eco presets when supported, reported Schedule Override state, fan modes (auto/high/medium/low/off), separate heating/cooling setpoints |
 | **Altech ALTHRSQ800WRF** | Heating/cooling/off, schedule/manual/Eco presets and separate setpoints through `sTherS`/`sComm`; fan controls only when reported. See [Altech notes](docs/altech-sq800.md). |
+| **EL600T Elypso** | Heating target via `sTherS` (verified on UG800 in Permanent Hold); humidity, battery voltage and RSSI/LQI when reported. Voltage replaces the generic battery percentage estimate. Mode changes are not verified. |
 | **TRV3RF** | Heat/off/auto modes, valve opening %, battery (voltage curve), open-window detection, error code diagnostics |
 
 All thermostat families expose the same normalized climate model where their

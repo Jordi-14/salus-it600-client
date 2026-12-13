@@ -73,6 +73,7 @@ from typing import Any
 
 from .const import HoldType, RunningState, SystemMode
 
+MODEL_EL600T = "EL600T"
 MODEL_FC600 = "FC600"
 MODEL_ALTHRSQ800WRF = "ALTHRSQ800WRF"
 MODEL_SP600 = "SP600"

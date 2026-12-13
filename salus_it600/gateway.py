@@ -45,6 +45,7 @@ from .const import (
     SystemMode,
 )
 from .device_models import (
+    MODEL_EL600T,
     MODEL_MINI_TRV,
     is_altech_model,
     is_binary_sensor_summary,
@@ -2334,7 +2335,7 @@ class IT600Gateway:
                 request_data = {"sTherS": {"SetCoolingSetpoint_x100": rounded_setpoint}}
             else:
                 request_data = {"sTherS": {"SetHeatingSetpoint_x100": rounded_setpoint}}
-        elif is_trv_model(device.model):
+        elif is_trv_model(device.model) or device.model == MODEL_EL600T:
             request_data = {"sTherS": {"SetHeatingSetpoint_x100": rounded_setpoint}}
         elif is_sq610_model(device.model):
             request_data = {
