@@ -48,6 +48,7 @@ from ..const import (
 )
 from ..device_models import (
     BATTERY_OEM_MODELS,
+    MODEL_EL600T,
     is_altech_model,
     is_sq610_model,
     model_identifier,
@@ -716,6 +717,13 @@ def _parse_trv_climate_device(
     min_heat_temp = _temperature_from_x100(ther.get("MinHeatSetpoint_x100"))
     max_heat_temp = _temperature_from_x100(ther.get("MaxHeatSetpoint_x100"))
     online_status = _online_status(device_status)
+    humidity = None
+    humi = device_status.get("sHumiS")
+    if model_identifier(device_status) == MODEL_EL600T and isinstance(humi, dict):
+        # Unlike SQ610, even values below 100 are hundredths of a percent.
+        raw = _numeric_value(humi.get("MeasuredValue_x100"))
+        if raw is not None and 0 <= raw <= 10000:
+            humidity = raw / 100
     trv_attrs: dict[str, Any] = {}
     sit6zb = device_status.get("sIT6ZB")
     if isinstance(sit6zb, dict) and sit6zb.get("TRVOutputPercentage") is not None:
@@ -723,7 +731,7 @@ def _parse_trv_climate_device(
 
     return ClimateDevice(
         **_climate_common_args(device_status, unique_id),
-        current_humidity=None,
+        current_humidity=humidity,
         current_temperature=_temperature_from_x100(ther.get("LocalTemperature_x100")),
         target_temperature=heating_setpoint if heating_setpoint is not None else 20.0,
         max_temp=max_heat_temp if max_heat_temp is not None else 35.0,
@@ -854,7 +862,23 @@ def parse_climate_sensor_devices(
             )
         )
 
-    if not any(sensor.unique_id == f"{unique_id}_battery" for sensor in sensors):
+    if model == MODEL_EL600T:
+        # Rechargeable Elypso: the default door-sensor percentage curve is invalid.
+        raw = _numeric_value(power.get("BatteryVoltage_x10")) if isinstance(power, dict) else None
+        if raw is not None and 0 < raw < 255:
+            sensors.append(
+                _child_sensor_device(
+                    device_status,
+                    f"{unique_id}_battery_voltage",
+                    f"{climate_device.name} Battery voltage",
+                    state=raw / 10,
+                    unit_of_measurement="V",
+                    device_class="voltage",
+                    parent_unique_id=unique_id,
+                    entity_category="diagnostic",
+                )
+            )
+    elif not any(sensor.unique_id == f"{unique_id}_battery" for sensor in sensors):
         voltage_raw = device_status.get("sPowerS", {}).get("BatteryVoltage_x10")
         if voltage_raw is not None:
             pct = _voltage_to_battery_pct(voltage_raw / 10, model)
