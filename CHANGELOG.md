@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 - 2026-12-13
+
+- Release the Altech, MiniTRV recovery and SQ610 display changes from 0.9.0b1–b3 as stable.
+- Fix EL600T heating-target writes through sTherS; improve humidity and signal diagnostics.
+- Replace EL600T estimated battery percentage with a separate voltage diagnostic. Check automations using the old percentage sensor.
+- Advanced Altech writes still await hardware testing; EL600T mode, schedule and lock writes remain unverified.
+
 ## 0.9.0b3 - 2026-12-13
 
 - Add Altech heat pump fan-only/dry modes, master/follower mode handling and safe resume without guessing Heat.
