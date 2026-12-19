@@ -1,0 +1,228 @@
+{
+  "readall": [
+    {
+      "data": {
+        "DeviceType": 100,
+        "Endpoint": 9,
+        "UniID": "PLUG_A_ID"
+      },
+      "DeviceL": {
+        "DeviceType": 100,
+        "ClusterIDList_i": "00000001000300040005000604020702fc010019#",
+        "DeviceSubType": 81,
+        "UnquieID": "PLUG_A_ID",
+        "getModelIdentifierFlag_i": 1,
+        "AttributeList": "00010010000300110033003400370005000700080009001a00060016000b",
+        "ModelIdentifier_i": "SPE600",
+        "DeviceEndpointNum_i": 1
+      },
+      "sEndpt": {
+        "DeviceType": 81,
+        "Endpoint_i": 9
+      },
+      "sZDO": {
+        "DeviceName": "{\"deviceName\": \"Test plug 1\", \"ShortID_d\": 1}",
+        "FirmwareVersion": "02015120"
+      },
+      "sBasicS": {
+        "ModelIdentifier": "SPE600",
+        "ApplicationVersion_d": 33,
+        "StackVersion_d": 2,
+        "HardwareVersion": "2",
+        "PowerSource": 1
+      },
+      "sZDOInfo": {
+        "JoinConfigEnd": 1,
+        "OnlineStatus_i": 1,
+        "OnlineState": 1
+      },
+      "sMeterS": {
+        "CurrentSummationDelivered": 3842705,
+        "ErrorMeterSLeakDetect": 0,
+        "Multiplier": 1,
+        "ErrorMeterSServiceDiscon": 0,
+        "ErrorStatus_d": 0,
+        "Divisor": 10000,
+        "DefaultUpdatePeriod": 12,
+        "DemandDelivered_x10k": 590,
+        "FastPollUpdatePeriod": 1
+      },
+      "sOnOffS": {
+        "OnOff": 1,
+        "OnOff_a": 1
+      },
+      "sPowerS": {
+        "MainsVoltage_x10": 2262
+      }
+    },
+    {
+      "data": {
+        "DeviceType": 100,
+        "Endpoint": 9,
+        "UniID": "PLUG_B_ID"
+      },
+      "DeviceL": {
+        "DeviceType": 100,
+        "ClusterIDList_i": "00000001000300040005000604020702fc010019#",
+        "DeviceSubType": 81,
+        "UnquieID": "PLUG_B_ID",
+        "getModelIdentifierFlag_i": 1,
+        "AttributeList": "00010010000300110033003400370005000700080009001a00060016000b",
+        "ModelIdentifier_i": "SPE600",
+        "DeviceEndpointNum_i": 1
+      },
+      "sEndpt": {
+        "DeviceType": 81,
+        "Endpoint_i": 9
+      },
+      "sZDO": {
+        "DeviceName": "{\"deviceName\": \"Test plug 2\", \"ShortID_d\": 2}",
+        "FirmwareVersion": "02015120"
+      },
+      "sBasicS": {
+        "ModelIdentifier": "SPE600",
+        "ApplicationVersion_d": 33,
+        "StackVersion_d": 2,
+        "HardwareVersion": "2",
+        "PowerSource": 1
+      },
+      "sZDOInfo": {
+        "JoinConfigEnd": 1,
+        "OnlineStatus_i": 1,
+        "OnlineState": 1
+      },
+      "sMeterS": {
+        "CurrentSummationDelivered": 4445814,
+        "ErrorMeterSLeakDetect": 0,
+        "Multiplier": 1,
+        "Divisor": 10000,
+        "DefaultUpdatePeriod": 12,
+        "ErrorMeterSServiceDiscon": 0,
+        "ErrorStatus_d": 0,
+        "DemandDelivered_x10k": 3,
+        "FastPollUpdatePeriod": 1
+      },
+      "sOnOffS": {
+        "OnOff": 1,
+        "OnOff_a": 1
+      },
+      "sPowerS": {
+        "MainsVoltage_x10": 2267
+      }
+    }
+  ],
+  "deviceid": [
+    {
+      "data": {
+        "DeviceType": 100,
+        "Endpoint": 9,
+        "UniID": "PLUG_A_ID"
+      },
+      "DeviceL": {
+        "DeviceType": 100,
+        "ClusterIDList_i": "00000001000300040005000604020702fc010019#",
+        "DeviceSubType": 81,
+        "UnquieID": "PLUG_A_ID",
+        "getModelIdentifierFlag_i": 1,
+        "AttributeList": "00010010000300110033003400370005000700080009001a00060016000b",
+        "ModelIdentifier_i": "SPE600",
+        "DeviceEndpointNum_i": 1
+      },
+      "sEndpt": {
+        "DeviceType": 81,
+        "Endpoint_i": 9
+      },
+      "sZDO": {
+        "DeviceName": "{\"deviceName\": \"Test plug 1\", \"ShortID_d\": 1}",
+        "FirmwareVersion": "02015120"
+      },
+      "sBasicS": {
+        "ModelIdentifier": "SPE600",
+        "ApplicationVersion_d": 33,
+        "StackVersion_d": 2,
+        "HardwareVersion": "2",
+        "PowerSource": 1
+      },
+      "sZDOInfo": {
+        "JoinConfigEnd": 1,
+        "OnlineStatus_i": 1,
+        "OnlineState": 1
+      },
+      "sMeterS": {
+        "CurrentSummationDelivered": 3842705,
+        "ErrorMeterSLeakDetect": 0,
+        "Multiplier": 1,
+        "ErrorMeterSServiceDiscon": 0,
+        "ErrorStatus_d": 0,
+        "Divisor": 10000,
+        "DefaultUpdatePeriod": 12,
+        "DemandDelivered_x10k": 590,
+        "FastPollUpdatePeriod": 1
+      },
+      "sOnOffS": {
+        "OnOff": 1,
+        "OnOff_a": 1
+      },
+      "status": "success",
+      "sPowerS": {
+        "MainsVoltage_x10": 2262
+      }
+    },
+    {
+      "data": {
+        "DeviceType": 100,
+        "Endpoint": 9,
+        "UniID": "PLUG_B_ID"
+      },
+      "DeviceL": {
+        "DeviceType": 100,
+        "ClusterIDList_i": "00000001000300040005000604020702fc010019#",
+        "DeviceSubType": 81,
+        "UnquieID": "PLUG_B_ID",
+        "getModelIdentifierFlag_i": 1,
+        "AttributeList": "00010010000300110033003400370005000700080009001a00060016000b",
+        "ModelIdentifier_i": "SPE600",
+        "DeviceEndpointNum_i": 1
+      },
+      "sEndpt": {
+        "DeviceType": 81,
+        "Endpoint_i": 9
+      },
+      "sZDO": {
+        "DeviceName": "{\"deviceName\": \"Test plug 2\", \"ShortID_d\": 2}",
+        "FirmwareVersion": "02015120"
+      },
+      "sBasicS": {
+        "ModelIdentifier": "SPE600",
+        "ApplicationVersion_d": 33,
+        "StackVersion_d": 2,
+        "HardwareVersion": "2",
+        "PowerSource": 1
+      },
+      "sZDOInfo": {
+        "JoinConfigEnd": 1,
+        "OnlineStatus_i": 1,
+        "OnlineState": 1
+      },
+      "sMeterS": {
+        "CurrentSummationDelivered": 4445814,
+        "ErrorMeterSLeakDetect": 0,
+        "Multiplier": 1,
+        "Divisor": 10000,
+        "DefaultUpdatePeriod": 12,
+        "ErrorMeterSServiceDiscon": 0,
+        "ErrorStatus_d": 0,
+        "DemandDelivered_x10k": 3,
+        "FastPollUpdatePeriod": 1
+      },
+      "sOnOffS": {
+        "OnOff": 1,
+        "OnOff_a": 1
+      },
+      "status": "success",
+      "sPowerS": {
+        "MainsVoltage_x10": 2267
+      }
+    }
+  ]
+}
