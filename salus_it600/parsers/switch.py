@@ -5,9 +5,19 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from ..device_models import MODEL_SPE600, MODEL_SR600, model_identifier, switch_device_class
+from ..device_models import (
+    MODEL_SPE600,
+    MODEL_SR600,
+    model_identifier,
+    switch_device_class,
+)
 from ..models import SensorDevice, SwitchDevice
-from .common import _child_sensor_device, _common_device_args, _device_name, _numeric_value
+from .common import (
+    _child_sensor_device,
+    _common_device_args,
+    _device_name,
+    _numeric_value,
+)
 
 
 def _is_cover_payload_for_switch_parser(device_status: dict[str, Any]) -> bool:
