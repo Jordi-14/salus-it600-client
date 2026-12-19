@@ -93,6 +93,8 @@ a hydronic system, and the single point of failure for every zone it serves.
 It is exposed as connectivity and problem binary sensors, plus the same
 signal-quality sensors thermostats get, rather than a controllable entity.
 
+SPE600 plugs on UGE600 can report `sMeterS` instead of `sMeteringS`. Beta 0.9.1b1 reads their `DemandDelivered_x10k` as kW times 10000, cumulative energy using the reported multiplier/divisor, and mains voltage in tenths of a volt. Power scaling still needs validation against real loads in integration issue #72.
+
 ## Installation
 
 ```bash

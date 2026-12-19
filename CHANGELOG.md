@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1b1 - 2026-12-19
+
+- Parse the SPE600 sMeterS variant from UGE600 captures: power, scaled cumulative energy and mains voltage.
+- Preserve the existing switch identity and legacy plug/ECM600 metering paths.
+- Reject invalid readings independently so a bad measurement does not hide the plug.
+- Power scaling is proposed from captured values and still needs hardware/load confirmation.
+
 ## 0.9.0 - 2026-12-13
 
 - Release the Altech, MiniTRV recovery and SQ610 display changes from 0.9.0b1–b3 as stable.
